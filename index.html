@@ -1894,7 +1894,7 @@ tr:hover td{background:var(--cream);}
 <script type="module">
 // ===== バージョン情報 =====
 // 新しく書き出す(出力する)たびに、日付を YYYY.MM.DD 形式で更新してください
-const APP_VERSION = 'v2026.12.03-79';
+const APP_VERSION = 'v2026.12.03-80';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, doc, getDocs, setDoc, deleteDoc, onSnapshot, writeBatch, getDoc }
@@ -9115,23 +9115,18 @@ window.orderPdfTitle = orderPdfTitle;
 function autoOrderNo() {
   // 履歴から、これまでの全オーダー番号のうち「末尾の数字が一番大きいもの」を探す
   // （履歴データの並び順（Firestoreの返却順）には依存しない、確実な方式）
+  // v2026.12.03-80：番号は「ORD＋続きの数字」（例：ORD394）。前の「ORD-20260402-393」の形からも続きの番号を拾う。
+  // 日付のような大きな数字（10万以上）は番号とみなさない（手で日付だけ入れた番号などを拾わないため）
   const orderEntries = history.filter(h => h.type === 'order' && h.orderNo);
-  let maxNum = -1, maxPrefix = '', maxDigits = 0;
+  let maxNum = 0;
   orderEntries.forEach(h => {
-    const match = h.orderNo.match(/^(.*?)(\d+)$/);
+    const match = String(h.orderNo).trim().match(/(\d+)$/);
     if (match) {
-      const num = parseInt(match[2]);
-      if (num > maxNum) { maxNum = num; maxPrefix = match[1]; maxDigits = match[2].length; }
+      const num = parseInt(match[1], 10);
+      if (num < 100000 && num > maxNum) maxNum = num;
     }
   });
-  if (maxNum >= 0) {
-    const next = String(maxNum + 1).padStart(maxDigits, '0');
-    document.getElementById('order-no').value = maxPrefix + next;
-    return;
-  }
-  // 履歴にない場合は今日の日付ベースで生成
-  const today = new Date().toISOString().slice(0,10).replace(/-/g,'');
-  document.getElementById('order-no').value = `ORD-${today}-001`;
+  document.getElementById('order-no').value = `ORD${maxNum + 1}`;
 }
 window.autoOrderNo = autoOrderNo;
 
