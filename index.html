@@ -1894,7 +1894,7 @@ tr:hover td{background:var(--cream);}
 <script type="module">
 // ===== バージョン情報 =====
 // 新しく書き出す(出力する)たびに、日付を YYYY.MM.DD 形式で更新してください
-const APP_VERSION = 'v2026.11.16-78';
+const APP_VERSION = 'v2026.12.03-79';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, doc, getDocs, setDoc, deleteDoc, onSnapshot, writeBatch, getDoc }
@@ -5986,7 +5986,7 @@ async function generateOrderPDF() {
     w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8">
       <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;1,300&display=swap" rel="stylesheet">
       <style>*{box-sizing:border-box;}body{margin:0;background:#fff;}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact;}}</style>
-      <title>発注書</title></head><body>${buildPdfHTML()}<script>window.onload=()=>{setTimeout(()=>window.print(),600);}<\/script></body></html>`);
+      <title>${orderPdfTitle(document.getElementById('order-no')?.value, document.getElementById('order-date')?.value)}</title></head><body>${buildPdfHTML()}<script>window.onload=()=>{setTimeout(()=>window.print(),600);}<\/script></body></html>`);
     w.document.close();
 
     progressBar.style.width = '100%';
@@ -8745,7 +8745,7 @@ function previewHistoryOrder(hId) {
     .bar{position:fixed;top:0;left:0;right:0;background:#2C2C2C;color:#E8D5B0;padding:9px 20px;font-family:sans-serif;font-size:12px;display:flex;justify-content:space-between;align-items:center;}
     .bar button{background:#C9A96E;color:#2C2C2C;border:none;padding:5px 16px;border-radius:4px;cursor:pointer;font-size:11px;}
     body{padding-top:48px;}</style>
-    <title>オーダー履歴 ${h.date}</title></head><body>
+    <title>${orderPdfTitle(h.orderNo, h.date)}</title></head><body>
     <div class="bar"><span>📄 オーダー履歴 ${h.date}${h.orderNo?' / No:'+h.orderNo:''}</span><button onclick="window.print()">🖨 印刷/PDF保存</button></div>
     <div class="page">${html}</div></body></html>`);
   w.document.close();
@@ -9101,6 +9101,17 @@ function toggleInstockOrder() {
   renderOrderProducts(document.querySelector('#panel-order .search-input')?.value || '');
 }
 window.toggleInstockOrder = toggleInstockOrder;
+// オーダー表の PDF の保存名（＝画面の題名）を「オーダーNo 日付」にする（v2026.12.03-79）
+// 例：ORD393 20261203。オーダーNo が空なら「発注書 20261203」。日付が空なら今日。
+function orderPdfTitle(orderNo, date) {
+  const d = new Date();
+  const today = `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;
+  const ymd = String(date || '').replace(/-/g, '') || today;
+  const no = String(orderNo || '').trim().replace(/[\\/:*?"<>|]/g, '-') || '発注書';
+  return `${no} ${ymd}`.replace(/&/g, '&amp;');
+}
+window.orderPdfTitle = orderPdfTitle;
+
 function autoOrderNo() {
   // 履歴から、これまでの全オーダー番号のうち「末尾の数字が一番大きいもの」を探す
   // （履歴データの並び順（Firestoreの返却順）には依存しない、確実な方式）
@@ -10684,7 +10695,7 @@ function previewPdfTemplate() {
       .bar{position:fixed;top:0;left:0;right:0;background:#2C2C2C;color:#E8D5B0;padding:9px 20px;font-family:sans-serif;font-size:12px;display:flex;justify-content:space-between;align-items:center;}
       .bar button{background:#C9A96E;color:#2C2C2C;border:none;padding:5px 16px;border-radius:4px;cursor:pointer;font-size:11px;}
       body{padding-top:48px;}</style>
-      <title>PDFプレビュー</title></head><body>
+      <title>${orderPdfTitle(document.getElementById('order-no')?.value, dateEl.value || orig)}</title></head><body>
       <div class="bar"><span>📄 発注書プレビュー</span><button onclick="window.print()">🖨 印刷/PDF保存</button></div>
       <div class="page">${html}</div></body></html>`);
     w.document.close();
