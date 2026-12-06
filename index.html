@@ -1894,7 +1894,7 @@ tr:hover td{background:var(--cream);}
 <script type="module">
 // ===== バージョン情報 =====
 // 新しく書き出す(出力する)たびに、日付を YYYY.MM.DD 形式で更新してください
-const APP_VERSION = 'v2026.12.03-80';
+const APP_VERSION = 'v2026.12.06-81';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, doc, getDocs, setDoc, deleteDoc, onSnapshot, writeBatch, getDoc }
@@ -7404,6 +7404,20 @@ function diNormalizeSize(size) {
   return size.toString().replace('#','').trim() || 'フリー';
 }
 
+// 「制作中」のお客様オーダーのうち、この商品・この号数のもの（v2026.12.06-81）
+function diOpenCustomerOrders(p, size) {
+  const key = String(size);
+  return customerOrders.filter(o => o.productId === p.id && o.status === '制作中' && (parseFloat((o.sizes || {})[key]) || 0) > 0);
+}
+// お客様分の数：商品に記録された「お客様分」と、お客様オーダーの一覧の多いほう
+// （「お客様分」が記録されていない注文でも、お客様オーダーがあれば気づけるように。v2026.12.06-81）
+function diCustomerQty(p, size) {
+  const key = String(size);
+  const recorded = parseFloat(p.orderedForCustomer?.[key]) || 0;
+  const fromOrders = diOpenCustomerOrders(p, key).reduce((s, o) => s + (parseFloat(o.sizes[key]) || 0), 0);
+  return Math.max(recorded, fromOrders);
+}
+
 function diFindProduct(sakaModel) {
   const norm = (sakaModel||'').trim().toUpperCase();
   return products.find(p => (p.code||'').trim().toUpperCase() === norm) || null;
@@ -7426,7 +7440,7 @@ function diGoToStep2() {
   diGroups = Object.values(groupMap).map(g => {
     const p = diFindProduct(g.code);
     const orderedQty = p ? (parseFloat(p.ordered?.[g.size]) || 0) : 0;
-    const customerQty = p ? (parseFloat(p.orderedForCustomer?.[g.size]) || 0) : 0;
+    const customerQty = p ? diCustomerQty(p, g.size) : 0;
     let status;
     if (!p) status = 'unmatched';
     else if (customerQty > 0) status = 'customer_conflict';
@@ -7530,7 +7544,7 @@ function diFixCode(i) {
   const p = diFindProduct(val);
   if (!p) { toast('その型番も見つかりませんでした', 'error'); return; }
   const orderedQty = parseFloat(p.ordered?.[g.size]) || 0;
-  const customerQty = parseFloat(p.orderedForCustomer?.[g.size]) || 0;
+  const customerQty = diCustomerQty(p, g.size);
   g.productId = p.id; g.productName = p.name; g.orderedQty = orderedQty; g.customerQty = customerQty;
   g.status = customerQty > 0 ? 'customer_conflict' : (g.qty > orderedQty ? 'unexpected' : 'normal');
   g.action = g.status === 'customer_conflict' ? 'customer' : 'stock';
@@ -7540,6 +7554,7 @@ window.diFixCode = diFixCode;
 
 async function diExecuteImport() {
   const touched = new Map();
+  let customerOrdersTouched = false;
   let importedCount = 0, skippedCount = 0;
 
   for (const g of diGroups) {
@@ -7558,6 +7573,17 @@ async function diExecuteImport() {
       const entry = { type:'delivery', date:new Date().toISOString().slice(0,10), product:p.name, code:p.code, size:g.size, qty:g.qty, to:'お客様直接納品', source:'delivery_import' };
       history.unshift(entry);
       await saveHistoryEntry(entry);
+      // 該当するお客様オーダーを「納品済み」にする。オーダー中はここで減らし、在庫には入れていないので、
+      // あとで「お渡し済み」にしたときに、オーダー中・在庫をもう一度減らさないよう印を付ける（v2026.12.06-81）
+      let remaining = g.qty;
+      for (const o of diOpenCustomerOrders(p, g.size)) {
+        if (remaining <= 0) break;
+        o.status = '納品済み';
+        o.orderedDeducted = true;
+        o.stockDeducted = true;
+        remaining -= (parseFloat(o.sizes[String(g.size)]) || 1);
+        customerOrdersTouched = true;
+      }
     } else { // stock
       if (!p.stock[g.location]) p.stock[g.location] = {};
       p.stock[g.location][g.size] = (parseFloat(p.stock[g.location][g.size]) || 0) + g.qty;
@@ -7577,6 +7603,7 @@ async function diExecuteImport() {
   }
 
   for (const p of touched.values()) await saveProductDB(p);
+  if (customerOrdersTouched) { await saveCustomerOrdersDB(); renderCustomerOrders(); }
 
   // 選択した伝票を「取り込み済み」として記録（明細も一緒に保存し、あとから確認できるようにする）
   for (const key of diCheckedSlips) {
