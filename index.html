@@ -687,7 +687,7 @@ tr:hover td{background:var(--cream);}
       <h2 style="font-size:14px;font-weight:600;">🧹 お客様用オーダー品の整合性チェック</h2>
     </div>
     <div id="custcheck-panel" style="display:none;">
-      <p style="font-size:11px;color:var(--muted);margin-bottom:10px;">「お客様オーダー」ページ（制作中・納品済み、お渡し済みは除く）を正解データとして、商品データ側の「お客様用オーダー品」の数と突き合わせます。対応するお客様オーダーが見つからない分は、根拠のないデータとして削除できます。</p>
+      <p style="font-size:11px;color:var(--muted);margin-bottom:10px;">「お客様オーダー」ページ（制作中・商品確保済み・納品済み、お渡し済みは除く）を正解データとして、商品データ側の「お客様用オーダー品」の数と突き合わせます。対応するお客様オーダーが見つからない分は、根拠のないデータとして削除できます。</p>
       <button class="btn btn-gold btn-sm" onclick="runCustOrderedCheck()">整合性をチェックする</button>
       <div id="custcheck-result" style="margin-top:14px;"></div>
     </div>
@@ -819,6 +819,7 @@ tr:hover td{background:var(--cream);}
     <select id="co-status-filter" class="form-control" style="max-width:140px;" onchange="renderCustomerOrders()">
       <option value="">すべての状態</option>
       <option value="制作中">🛠 制作中</option>
+      <option value="商品確保済み">📦 商品確保済み（未出荷）</option>
       <option value="納品済み">📬 納品済み（店舗到着）</option>
       <option value="お渡し済み">✅ お渡し済み</option>
     </select>
@@ -1666,6 +1667,7 @@ tr:hover td{background:var(--cream);}
     <div class="form-group" style="margin-bottom:12px;"><label>状態</label>
       <select class="form-control" id="manual-co-status">
         <option value="制作中">🛠 制作中</option>
+        <option value="商品確保済み">📦 商品確保済み（未出荷）</option>
         <option value="納品済み">📬 納品済み（店舗到着）</option>
         <option value="お渡し済み">✅ お渡し済み</option>
       </select>
@@ -1894,7 +1896,7 @@ tr:hover td{background:var(--cream);}
 <script type="module">
 // ===== バージョン情報 =====
 // 新しく書き出す(出力する)たびに、日付を YYYY.MM.DD 形式で更新してください
-const APP_VERSION = 'v2026.12.06-81';
+const APP_VERSION = 'v2026.12.06-82';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, doc, getDocs, setDoc, deleteDoc, onSnapshot, writeBatch, getDoc }
@@ -5376,7 +5378,7 @@ async function execQuickDelivery(toLoc) {
   history.unshift(entry);
   await saveHistoryEntry(entry);
 
-  // お客様用オーダー品への納品 → 該当のお客様オーダーを「納品済み」に更新
+  // お客様用オーダー品への納品 → 該当のお客様オーダーを「商品確保済み（未出荷）」に更新（v2026.12.06-82。前は「納品済み」）
   if (toLoc === 'customer') {
     let remaining = qty;
     const matches = customerOrders.filter(o =>
@@ -5384,7 +5386,7 @@ async function execQuickDelivery(toLoc) {
     );
     for (const o of matches) {
       if (remaining <= 0) break;
-      o.status = '納品済み';
+      o.status = '商品確保済み';
       remaining--;
     }
     if (matches.length) await saveCustomerOrdersDB();
@@ -7259,7 +7261,7 @@ async function renderDeliveryImportHistory() {
         ${imp.manual ? '' : (imp.groups||[]).map(g => `
           <div style="display:flex;justify-content:space-between;padding:4px 0;border-top:1px solid var(--cream-dark);">
             <span>${g.code}${g.productName?' — '+g.productName:''} / ${g.size}号 × ${g.qty}</span>
-            <span style="color:var(--muted);">${g.action==='customer' ? '👤 お客様へ直接納品' : '📦 '+(LOCATIONS[g.location]||g.location)}</span>
+            <span style="color:var(--muted);">${g.action==='customer' ? '👤 お客様オーダー品として確保' : '📦 '+(LOCATIONS[g.location]||g.location)}</span>
           </div>`).join('') || '<span style="color:var(--muted);">明細の記録がありません</span>'}
       </div>
     </div>`;
@@ -7493,7 +7495,7 @@ function renderDeliveryImportStep2() {
     } else if (g.status === 'customer_conflict') {
       html += `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">オーダー中 ${g.orderedQty}点（うちお客様分 ${g.customerQty}点）</div>
       <select class="form-control" style="font-size:11px;" onchange="diSetAction(${i}, this.value)">
-        <option value="customer" ${g.action==='customer'?'selected':''}>👤 お客様へ直接納品として処理</option>
+        <option value="customer" ${g.action==='customer'?'selected':''}>👤 お客様オーダー品として確保（在庫には入れない・まだ出荷していない）</option>
         <option value="stock" ${g.action==='stock'?'selected':''}>📦 在庫へ入れる</option>
         <option value="skip" ${g.action==='skip'?'selected':''}>スキップ（今回は何もしない）</option>
       </select>`;
@@ -7570,15 +7572,15 @@ async function diExecuteImport() {
       const custBefore = parseFloat(p.orderedForCustomer[g.size]) || 0;
       p.ordered[g.size] = Math.max(0, before - g.qty);
       p.orderedForCustomer[g.size] = Math.max(0, custBefore - g.qty);
-      const entry = { type:'delivery', date:new Date().toISOString().slice(0,10), product:p.name, code:p.code, size:g.size, qty:g.qty, to:'お客様直接納品', source:'delivery_import' };
+      const entry = { type:'delivery', date:new Date().toISOString().slice(0,10), product:p.name, code:p.code, size:g.size, qty:g.qty, to:'お客様オーダー品として確保', source:'delivery_import' };
       history.unshift(entry);
       await saveHistoryEntry(entry);
-      // 該当するお客様オーダーを「納品済み」にする。オーダー中はここで減らし、在庫には入れていないので、
+      // 該当するお客様オーダーを「商品確保済み（未出荷）」にする（v2026.12.06-82。前は「納品済み」）。オーダー中はここで減らし、在庫には入れていないので、
       // あとで「お渡し済み」にしたときに、オーダー中・在庫をもう一度減らさないよう印を付ける（v2026.12.06-81）
       let remaining = g.qty;
       for (const o of diOpenCustomerOrders(p, g.size)) {
         if (remaining <= 0) break;
-        o.status = '納品済み';
+        o.status = '商品確保済み';
         o.orderedDeducted = true;
         o.stockDeducted = true;
         remaining -= (parseFloat(o.sizes[String(g.size)]) || 1);
@@ -8548,6 +8550,7 @@ function filterDeliveryEntries() {
 
 function getDeliveryType(h) {
   if (h.type === 'transfer') return { label:'📦 拠点移動', color:'#2E7BB5', bg:'#D6E8F5' };
+  if ((h.to||'').includes('確保')) return { label:'📦 お客様オーダー品として確保', color:'#A0470A', bg:'#FFE0C0' };
   if ((h.to||'').includes('お客様')) return { label:'🎁 直接納品', color:'#8B6914', bg:'#F5EDD8' };
   return { label:'■ 在庫納品', color:'var(--success)', bg:'#D6EFE0' };
 }
@@ -9711,6 +9714,7 @@ function renderCustomerOrders() {
 
     const statusBadge = {
       '制作中':    { bg:'#E8E0F5', color:'#6A4A9B', icon:'🛠' },
+      '商品確保済み':{ bg:'#FFE0C0', color:'#A0470A', icon:'📦' },  // 届いて保管しているが、まだ出荷していない（v2026.12.06-82）
       '納品済み':  { bg:'#D6E8F5', color:'#1a5c8a', icon:'📬' },
       'お渡し済み':{ bg:'#D6EFE0', color:'var(--success)', icon:'✅' },
     }[o.status] || { bg:'var(--cream-dark)', color:'var(--muted)', icon:'' };
@@ -9727,7 +9731,7 @@ function renderCustomerOrders() {
             <span style="font-size:14px;font-weight:500;">${o.productName}</span>
             <span style="font-size:10px;color:var(--muted);">${o.code||''}</span>
             ${o.material?materialBadge(o.material):''}
-            <span style="font-size:11px;padding:2px 8px;border-radius:10px;background:${statusBadge.bg};color:${statusBadge.color};font-weight:500;">${statusBadge.icon} ${o.status}</span>
+            <span style="font-size:11px;padding:2px 8px;border-radius:10px;background:${statusBadge.bg};color:${statusBadge.color};font-weight:500;">${statusBadge.icon} ${o.status}${o.status==='商品確保済み'?'（未出荷）':''}</span>
             ${notDelivered && !o.contacted===false ? '' : ''}
           </div>
           <div style="font-size:12px;color:var(--charcoal-light);margin-bottom:2px;">サイズ: ${sizeStr||'—'} （計${totalQty}点）</div>
@@ -9762,8 +9766,9 @@ function renderCustomerOrders() {
           ${o.internalMemo?`<div style="font-size:11px;color:var(--gold-dark);margin-top:4px;padding:6px 8px;background:#FFF8EC;border-radius:5px;border:1px dashed var(--gold);">📝 現場メモ: ${o.internalMemo}</div>`:''}
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end;flex-shrink:0;">
-          ${o.status==='制作中'?`<button class="btn btn-outline btn-sm" onclick="setCustomerOrderStatus('${o.id}','納品済み')" style="color:#1a5c8a;border-color:#2E7BB5;">📬 店舗に納品済みにする</button>`:''}
-          ${o.status==='納品済み'?`<button class="btn btn-gold btn-sm" onclick="setCustomerOrderStatus('${o.id}','お渡し済み')" title="オーダー中の数量からも自動で減算されます">✅ お客様にお渡し済み</button>`:''}
+          ${o.status==='制作中'?`<button class="btn btn-outline btn-sm" onclick="setCustomerOrderStatus('${o.id}','商品確保済み')" style="color:#A0470A;border-color:#E8650A;" title="届いて保管しているが、まだ出荷していないとき">📦 お客様オーダー品として確保した（未出荷）</button>`:''}
+          ${(o.status==='制作中'||o.status==='商品確保済み')?`<button class="btn btn-outline btn-sm" onclick="setCustomerOrderStatus('${o.id}','納品済み')" style="color:#1a5c8a;border-color:#2E7BB5;">📬 店舗に納品済みにする</button>`:''}
+          ${(o.status==='納品済み'||o.status==='商品確保済み')?`<button class="btn btn-gold btn-sm" onclick="setCustomerOrderStatus('${o.id}','お渡し済み')" title="オーダー中の数量からも自動で減算されます">✅ お客様にお渡し済み</button>`:''}
           ${o.status==='お渡し済み'?`<button class="btn btn-outline btn-sm" onclick="setCustomerOrderStatus('${o.id}','納品済み')" style="color:var(--muted);">↩ 戻す</button>`:''}
           <label style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);cursor:pointer;">
             <input type="checkbox" ${o.contacted?'checked':''} onchange="toggleCustomerOrderContacted('${o.id}',this.checked)"> 連絡済み
