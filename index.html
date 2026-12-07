@@ -286,6 +286,7 @@ tr:hover td{background:var(--cream);}
     <div class="flex-gap">
       <button class="btn btn-outline btn-sm" onclick="document.getElementById('excel-file').click()">📥 Excelインポート</button>
       <button class="btn btn-outline btn-sm" onclick="exportBackup()" style="color:var(--success);border-color:var(--success);">📤 バックアップ出力</button>
+      <button class="btn btn-outline btn-sm" id="inventory-btn" onclick="exportInventory()">📋 棚卸表</button>
       <button class="btn btn-gold btn-sm" onclick="openAddProduct()">＋ 商品追加</button>
       <button class="btn btn-outline btn-sm" id="cost-lock-btn" onclick="lockCost()" style="display:none;">🔓 原価を隠す</button>
     </div>
@@ -1896,7 +1897,7 @@ tr:hover td{background:var(--cream);}
 <script type="module">
 // ===== バージョン情報 =====
 // 新しく書き出す(出力する)たびに、日付を YYYY.MM.DD 形式で更新してください
-const APP_VERSION = 'v2026.12.06-82';
+const APP_VERSION = 'v2026.12.07-83';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, doc, getDocs, setDoc, deleteDoc, onSnapshot, writeBatch, getDoc }
@@ -2781,6 +2782,206 @@ function exportBackup() {
   saveSettings();
 }
 window.exportBackup = exportBackup;
+
+// ===== 📋 棚卸表（v2026.12.07-83）=====
+// 在庫の数（拠点別・号数別）× 仕入れ値（納品書アプリの、いちばん新しい納品の原価）で、在庫金額を出す Excel。
+// 読むだけで、在庫・原価・納品書のデータは何も書きかえない。
+// 単価の欄はあとで手で直せるように、金額と合計は Excel の式にしてある。
+function loadExcelJS() {
+  if (window.ExcelJS) return Promise.resolve(window.ExcelJS);
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js';
+    s.onload = () => window.ExcelJS ? resolve(window.ExcelJS) : reject(new Error('ExcelJS が読めませんでした'));
+    s.onerror = () => reject(new Error('ExcelJS が読めませんでした（ネットを確認してください）'));
+    document.head.appendChild(s);
+  });
+}
+
+// 商品写真を小さくして（長い辺160px）JPEG のデータにする。読めなければ null
+async function invImageData(url) {
+  if (!url) return null;
+  const tries = [];
+  if (url.startsWith('data:')) tries.push(url);
+  else {
+    const id = driveImgId(url);
+    if (id) { tries.push(`https://lh3.googleusercontent.com/d/${id}=w200`); tries.push(`https://drive.google.com/thumbnail?id=${id}&sz=w200`); }
+    else tries.push(url);
+  }
+  for (const u of tries) {
+    try {
+      const res = await fetch(u, { referrerPolicy: 'no-referrer' });
+      if (!res.ok) continue;
+      const blob = await res.blob();
+      if (!blob.type.startsWith('image/')) continue;
+      const bmp = await createImageBitmap(blob);
+      const scale = Math.min(1, 160 / Math.max(bmp.width, bmp.height));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(bmp.width * scale));
+      c.height = Math.max(1, Math.round(bmp.height * scale));
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(bmp, 0, 0, c.width, c.height);
+      return { base64: c.toDataURL('image/jpeg', 0.8), w: c.width, h: c.height };
+    } catch(e) { /* 次の入り口で試す */ }
+  }
+  return null;
+}
+
+// 納品書アプリのデータから、型番＋号数ごと・型番ごとの「いちばん新しい仕入れ値」を作る
+async function invLoadLastCosts() {
+  const bySize = {}, byCode = {};
+  const snap = await getDocs(collection(db, 'delivery_history'));
+  snap.forEach(d => {
+    const entry = d.data();
+    (entry.rows || []).forEach(r => {
+      if (r.isRepair || r.isLinkedAway) return;          // 修理・加工の行、まとめ済みの行は外す
+      const code = (r.sakaModel || '').trim().toUpperCase();
+      const cost = parseFloat(r.costTotal) || 0;
+      if (!code || cost <= 0) return;
+      const date = r._inv_date || entry.date || '';
+      const slip = r._slip_no || entry.slip_no || '';
+      const size = diNormalizeSize(r.size);
+      const rec = { cost, date, slip, size };
+      const k = code + '__' + size;
+      if (!bySize[k] || date > bySize[k].date) bySize[k] = rec;
+      if (!byCode[code] || date > byCode[code].date) byCode[code] = rec;
+    });
+  });
+  return { bySize, byCode };
+}
+
+async function exportInventory() {
+  if (STORE_MODE) return;
+  if (!products.length) { toast('商品がありません','error'); return; }
+  if (isCostProtected() && !costUnlocked) { toast('原価を表示してから出してください','error'); openCostUnlock(); return; }
+
+  const baseDate = prompt('棚卸の基準日（ふつうは 12/31）を入れてください', `${new Date().getFullYear()}-12-31`);
+  if (baseDate === null) return;
+
+  toast('棚卸表を作っています…（写真の読み込みに少し時間がかかります）');
+  let ExcelJS, costs;
+  try {
+    ExcelJS = await loadExcelJS();
+    costs = await invLoadLastCosts();
+  } catch(e) { toast('作れませんでした：' + e.message, 'error'); return; }
+
+  // ---- 行を作る（商品 × 号数。在庫かお客様用確保が1点以上あるものだけ）----
+  const LOCS = ['main','kyoto','dresslave','okinawa'];
+  const rows = [];
+  sortProductsByCode([...products]).forEach(p => {
+    const sizes = new Set();
+    [...LOCS, 'customer'].forEach(l => Object.entries(p.stock?.[l] || {}).forEach(([s,v]) => { if ((parseFloat(v)||0) > 0) sizes.add(String(s)); }));
+    [...sizes].sort((a,b) => (parseFloat(a)||999) - (parseFloat(b)||999)).forEach(s => {
+      const q = {};
+      LOCS.forEach(l => q[l] = parseFloat(p.stock?.[l]?.[s]) || 0);
+      const cust = parseFloat(p.stock?.customer?.[s]) || 0;
+      const code = (p.code || '').trim().toUpperCase();
+      const sz = diNormalizeSize(s);
+      let unit = 0, basis = '', mark = '';
+      let rec = code ? (costs.bySize[code + '__' + sz] || null) : null;
+      if (rec) basis = `納品書 ${rec.date} 伝票${rec.slip}`;
+      else if (code && costs.byCode[code]) {
+        rec = costs.byCode[code];
+        basis = `納品書 ${rec.date} 伝票${rec.slip}（${rec.size}号の値）`;
+        mark = '号数ちがいの値';
+      } else if (code.endsWith('-SV-C') && costs.byCode[code.slice(0,-2)]) {
+        rec = costs.byCode[code.slice(0,-2)];   // クリアメッキ前の記録は -SV のことが多い
+        basis = `納品書 ${rec.date} 伝票${rec.slip}（-SV の値）`;
+        mark = '-SV の値';
+      }
+      if (rec) unit = Math.round(rec.cost);
+      else if (p.cost) { unit = Math.round(p.cost); basis = 'BIJOU の原価（納品書なし）'; mark = '★要確認'; }
+      else { basis = '仕入れ値が見つかりません'; mark = '★要入力'; }
+      rows.push({ p, size: s, q, cust, unit, basis, mark, bijouCost: p.cost || 0 });
+    });
+  });
+  if (!rows.length) { toast('在庫のある商品がありません','error'); return; }
+
+  // ---- 写真（商品ごとに1回だけ読む。同時に6件ずつ）----
+  const imgMap = {};
+  const uniq = [...new Set(rows.map(r => r.p.id))].map(id => rows.find(r => r.p.id === id).p).filter(p => p.image);
+  for (let i = 0; i < uniq.length; i += 6) {
+    await Promise.all(uniq.slice(i, i+6).map(async p => { imgMap[p.id] = await invImageData(p.image); }));
+  }
+
+  // ---- Excel を作る ----
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('棚卸表', { views: [{ state: 'frozen', ySplit: 3 }] });
+  const head = ['写真','商品名','型番','金種','カテゴリ','号数',
+    'メイン在庫','京都店舗','DRESSLAVE','沖縄ホテル','在庫 計',
+    '単価（仕入れ値）','在庫 金額','お客様用確保','確保分 金額','単価の根拠','印','BIJOU 原価（参考）'];
+  ws.getCell('A1').value = `棚卸表　基準日：${baseDate}　（作成：${new Date().toLocaleString('ja-JP')}／BIJOU ${APP_VERSION}）`;
+  ws.getCell('A1').font = { bold: true, size: 13 };
+  ws.getCell('A2').value = '単価は納品書アプリのいちばん新しい仕入れ値（最終仕入原価）。黄色の欄は手で直せます（金額と合計は自動で計算し直します）。オーダー中（未納品）は入れていません。';
+  ws.getCell('A2').font = { size: 9, color: { argb: 'FF777777' } };
+  ws.getRow(3).values = head;
+  ws.getRow(3).font = { bold: true };
+  ws.getRow(3).alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+  ws.getRow(3).eachCell(c => { c.fill = { type:'pattern', pattern:'solid', fgColor:{ argb:'FFF0EBE0' } }; });
+  [10,24,16,8,10,6,8,8,10,9,8,12,13,10,12,32,14,12].forEach((w,i) => ws.getColumn(i+1).width = w);
+
+  const first = 4;
+  const imgIds = {};
+  let noImg = 0;
+  rows.forEach((r, i) => {
+    const n = first + i;
+    const row = ws.getRow(n);
+    row.values = [ '', r.p.name || '', r.p.code || '', r.p.material || '', r.p.category || '', r.size,
+      r.q.main, r.q.kyoto, r.q.dresslave, r.q.okinawa,
+      { formula: `SUM(G${n}:J${n})` }, r.unit, { formula: `K${n}*L${n}` },
+      r.cust, { formula: `N${n}*L${n}` }, r.basis, r.mark, r.bijouCost ];
+    row.height = 48;
+    row.alignment = { vertical: 'middle' };
+    row.getCell(12).fill = { type:'pattern', pattern:'solid', fgColor:{ argb:'FFFFF6CC' } };
+    [12,13,15,18].forEach(c => row.getCell(c).numFmt = '#,##0');
+    if (r.mark.startsWith('★')) row.getCell(17).font = { color: { argb:'FFC0392B' }, bold: true };
+    const img = imgMap[r.p.id];
+    if (img) {
+      if (imgIds[r.p.id] === undefined) imgIds[r.p.id] = wb.addImage({ base64: img.base64, extension: 'jpeg' });
+      const s = 60 / Math.max(img.w, img.h);
+      ws.addImage(imgIds[r.p.id], { tl: { col: 0.1, row: n - 1 + 0.05 }, ext: { width: img.w * s, height: img.h * s }, editAs: 'oneCell' });
+    } else if (r.p.image) { row.getCell(1).value = '（写真なし）'; noImg++; }
+  });
+  const last = first + rows.length - 1;
+  const t = ws.getRow(last + 1);
+  t.getCell(2).value = '合計';
+  ['G','H','I','J','K','M','N','O'].forEach(c => t.getCell(c).value = { formula: `SUM(${c}${first}:${c}${last})` });
+  t.font = { bold: true };
+  ['M','O'].forEach(c => t.getCell(c).numFmt = '#,##0');
+  t.eachCell(c => { c.border = { top: { style: 'medium' } }; });
+
+  // ---- 金種ごとのまとめ ----
+  const ws2 = wb.addWorksheet('金種別まとめ');
+  ws2.getRow(1).values = ['金種','在庫 点数','在庫 金額','お客様用確保 点数','確保分 金額','合計 金額'];
+  ws2.getRow(1).font = { bold: true };
+  [14,12,16,18,16,16].forEach((w,i) => ws2.getColumn(i+1).width = w);
+  const mats = [...new Set(rows.map(r => r.p.material || ''))].sort();
+  mats.forEach((m, i) => {
+    const n = i + 2, rng = (c) => `棚卸表!$${c}$${first}:$${c}$${last}`;
+    ws2.getRow(n).values = [ m || '（金種なし）',
+      { formula: `SUMIF(${rng('D')},"${m}",${rng('K')})` }, { formula: `SUMIF(${rng('D')},"${m}",${rng('M')})` },
+      { formula: `SUMIF(${rng('D')},"${m}",${rng('N')})` }, { formula: `SUMIF(${rng('D')},"${m}",${rng('O')})` },
+      { formula: `C${n}+E${n}` } ];
+  });
+  const tn = mats.length + 2;
+  ws2.getRow(tn).values = ['合計', ...['B','C','D','E','F'].map(c => ({ formula: `SUM(${c}2:${c}${tn-1})` }))];
+  ws2.getRow(tn).font = { bold: true };
+  for (let n = 2; n <= tn; n++) ['C','E','F'].forEach(c => ws2.getCell(`${c}${n}`).numFmt = '#,##0');
+  ws2.getCell(`A${tn+2}`).value = '※「お客様用確保」は、お客様のために取ってある商品です。在庫に入れるかどうかは税理士さんに確認してください（代金をもらっているかで変わります）。';
+  ws2.getCell(`A${tn+2}`).font = { size: 9, color: { argb: 'FF777777' } };
+
+  const buf = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `SAKA_棚卸表_${baseDate.replace(/-/g,'')}.xlsx`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  const need = rows.filter(r => r.mark.startsWith('★')).length;
+  toast(`棚卸表を出しました（${rows.length}行${need ? `・★要確認 ${need}行` : ''}${noImg ? `・写真が読めなかった ${noImg}行` : ''}）`, 'success');
+}
+window.exportInventory = exportInventory;
 
 // ===== 販売員さん用のデータ（staff_products） =====
 // 販売員さん用ページ（staff.html）はここだけを読む。原価・掛け率・売上・お客様の情報・メモは入れない。
