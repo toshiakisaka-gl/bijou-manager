@@ -449,7 +449,7 @@ input[type="time"]{-webkit-appearance:none;}
   <div id="google-login-error" style="display:none;color:#fff;font-size:12px;max-width:360px;line-height:1.7"></div>
 </div>
 <div id="toast"></div>
-<div id="app-version" style="position:fixed;bottom:6px;right:8px;font-size:9px;color:var(--gray-3);z-index:50;pointer-events:none">v2026.11.01-4</div>
+<div id="app-version" style="position:fixed;bottom:6px;right:8px;font-size:9px;color:var(--gray-3);z-index:50;pointer-events:none">v2026.12.11-5</div>
 
 <div id="loading-overlay" class="hidden">
   <div class="loading-spinner"></div>
@@ -4126,12 +4126,32 @@ function previewPaySlip(evId,staffId){
 
   document.getElementById('payslip-inner').innerHTML=html;
   document.getElementById('payslip-overlay').classList.add('open');
+  window._payslipFileName=paySlipFileName(ev,st);
 }
-function closePaySlip(){document.getElementById('payslip-overlay').classList.remove('open');}
+// PDF の保存名：「会期 百貨店名 販売員名」（例：20261201-1207 高島屋大阪店 山田花子）
+function paySlipFileName(ev,st){
+  var s=(ev.startDate||'').replace(/-/g,''),e=(ev.endDate||'').replace(/-/g,'');
+  var term=s;
+  if(s&&e&&e!==s)term=s+'-'+(e.slice(0,4)===s.slice(0,4)?e.slice(4):e);
+  else if(!s)term=e;
+  var name=[term,ev.storeName||'',st.name||''].join(' ');
+  name=name.replace(/[\\\/:*?"<>|]/g,'').replace(/\s+/g,' ').trim();
+  return name||'お支払明細書';
+}
+var _payslipOrigTitle=null;
+function restorePaySlipTitle(){
+  if(_payslipOrigTitle!==null){document.title=_payslipOrigTitle;_payslipOrigTitle=null;}
+}
+window.addEventListener('afterprint',restorePaySlipTitle);
+function closePaySlip(){document.getElementById('payslip-overlay').classList.remove('open');restorePaySlipTitle();}
 function printPaySlip(){
   var s=document.createElement('style');s.id='ps-print';
   s.textContent='@page{size:A4 portrait;margin:15mm;}@media print{body *{visibility:hidden!important;}#payslip-print,#payslip-print *{visibility:visible!important;}#payslip-print{position:fixed;top:0;left:0;width:100%;}}';
   document.head.appendChild(s);
+  if(window._payslipFileName){
+    if(_payslipOrigTitle===null)_payslipOrigTitle=document.title;
+    document.title=window._payslipFileName;
+  }
   window.print();
   setTimeout(function(){var el=document.getElementById('ps-print');if(el)el.remove();},500);
 }
