@@ -418,7 +418,10 @@ input[type="time"]{-webkit-appearance:none;}
 .salary-table td{padding:8px 10px;border-bottom:1px solid var(--gray-1);vertical-align:middle;}
 .salary-table tr:hover td{background:#f0ede6;}
 .paid-badge{display:inline-block;padding:2px 9px;border-radius:10px;font-size:10px;cursor:pointer;transition:all .15s;border:none;font-family:'Noto Sans JP',sans-serif;}
-.paid-yes{background:#d4edda;color:#155724;}.paid-no{background:#f8d7da;color:#721c24;}.paid-scheduled{background:#fff3cd;color:#856404;}
+.paid-yes{background:#d4edda;color:#155724;}.paid-no{background:#f8d7da;color:#721c24;}.paid-scheduled{background:#fff3cd;color:#856404;}.paid-checking{background:#dbeafe;color:#1e40af;}
+.pay-menu{position:fixed;z-index:2000;background:#fff;border:1px solid var(--gray-2);border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.18);padding:6px;display:flex;flex-direction:column;gap:4px;min-width:130px;}
+.pay-menu button{text-align:left;padding:6px 10px;font-size:11px;}
+.pay-menu button.current{outline:2px solid var(--green);}
 .transport-input{border:1px solid var(--gray-2);border-radius:var(--radius);padding:3px 6px;font-size:11px;width:80px;text-align:right;}
 .region-badge{font-size:9px;padding:1px 6px;border-radius:8px;background:var(--gray-1);color:var(--gray-4);}
 #briefing-preview-inner{background:#555;padding:28px;overflow-y:auto;}
@@ -449,7 +452,7 @@ input[type="time"]{-webkit-appearance:none;}
   <div id="google-login-error" style="display:none;color:#fff;font-size:12px;max-width:360px;line-height:1.7"></div>
 </div>
 <div id="toast"></div>
-<div id="app-version" style="position:fixed;bottom:6px;right:8px;font-size:9px;color:var(--gray-3);z-index:50;pointer-events:none">v2026.12.11-5</div>
+<div id="app-version" style="position:fixed;bottom:6px;right:8px;font-size:9px;color:var(--gray-3);z-index:50;pointer-events:none">v2026.12.11-6</div>
 
 <div id="loading-overlay" class="hidden">
   <div class="loading-spinner"></div>
@@ -3543,14 +3546,14 @@ function renderTodoList(){
       var workH=Math.round(staffShifts[sid].totalWorkH*10)/10;
       var p=calcStaffPay(st,sd,workH,countShiftDays(staffShifts[sid].shifts));
       if(!byStaff[sid])byStaff[sid]={name:st.name,items:[],total:0};
-      byStaff[sid].items.push({evId:ev.id,evName:(ev.storeName||'—')+(ev.eventName?' · '+ev.eventName:''),amount:p.total,startDate:ev.startDate,isPast:isEventPast(ev)});
+      byStaff[sid].items.push({ev:ev,sd:sd,evId:ev.id,evName:(ev.storeName||'—')+(ev.eventName?' · '+ev.eventName:''),amount:p.total,startDate:ev.startDate,isPast:isEventPast(ev)});
       byStaff[sid].total+=p.total;
     });
   });
 
   var payHtml='<div class="card" style="margin-bottom:14px">'+
     '<div style="font-family:\'EB Garamond\',serif;font-size:16px;color:var(--green);margin-bottom:4px">💰 入金予定・未払い給与（スタッフ別）</div>'+
-    '<div style="font-size:10px;color:var(--gray-4)">支払いが完了していないスタッフだけを表示しています。「未払い」は会期終了後、それ以外は「入金予定」です。</div>'+
+    '<div style="font-size:10px;color:var(--gray-4)">支払いが完了していないスタッフだけを表示しています。「未払い」は会期終了後、それ以外は「入金予定」、明細を確認してもらっている間は「確認中」です。</div>'+
   '</div>';
 
   var staffIds=Object.keys(byStaff);
@@ -3568,13 +3571,11 @@ function renderTodoList(){
           '<span style="font-size:13px;color:var(--green);font-weight:700">合計 '+fmt(g.total)+'</span>'+
         '</div>'+
         g.items.map(function(it){
-          var btnCls=it.isPast?'paid-no':'paid-scheduled';
-          var btnLabel=it.isPast?'未払い':'入金予定';
-          return'<div style="display:flex;align-items:center;justify-content:space-between;padding:5px 8px;background:'+(it.isPast?'#fff8f8':'#fffdf5')+';border-radius:var(--radius);margin-bottom:4px;font-size:11px">'+
+          return'<div style="display:flex;align-items:center;justify-content:space-between;padding:5px 8px;background:'+(it.sd.checking?'#f3f8ff':it.isPast?'#fff8f8':'#fffdf5')+';border-radius:var(--radius);margin-bottom:4px;font-size:11px">'+
             '<a href="javascript:void(0)" onclick="goToTodoSalaryEvent(\''+it.evId+'\')" style="color:var(--text)">'+it.evName+'</a>'+
             '<span><strong>'+fmt(it.amount)+'</strong> '+
               '<button class="btn btn-edit btn-sm" style="margin-left:6px;padding:2px 8px" onclick="goToTodoSalaryEvent(\''+it.evId+'\')">✏️ 編集</button> '+
-              '<button class="paid-badge '+btnCls+'" style="margin-left:4px" onclick="togglePaid(\''+it.evId+'\',\''+sid+'\');renderTodoList();">'+btnLabel+'</button></span>'+
+              payStatusButton(it.ev,sid,it.sd,'margin-left:4px')+'</span>'+
           '</div>';
         }).join('')+
       '</div>';
@@ -3615,8 +3616,9 @@ function renderSalaryOverview(){
       var workH=Math.round(staffShifts[sid].totalWorkH*10)/10;
       var p=calcStaffPay(st,sd,workH,countShiftDays(staffShifts[sid].shifts));
       var isPaid=!!sd.paid;
-      var status=isPaid?'paid':(evPast?'overdue':'scheduled');
+      var status=getPayStatus(ev,sd);
       rows.push({
+        ev:ev,sd:sd,
         evId:ev.id,
         evName:(ev.storeName||'—')+(ev.eventName?' · '+ev.eventName:''),
         startDate:ev.startDate,endDate:ev.endDate,
@@ -3628,7 +3630,7 @@ function renderSalaryOverview(){
   });
 
   // 未払い（未払い→入金予定→支払済）を先頭に、その中では会期が新しい順
-  var statusOrder={overdue:0,scheduled:1,paid:2};
+  var statusOrder={overdue:0,checking:1,scheduled:2,paid:3};
   rows.sort(function(a,b){
     if(statusOrder[a.status]!==statusOrder[b.status])return statusOrder[a.status]-statusOrder[b.status];
     return (b.startDate||'').localeCompare(a.startDate||'');
@@ -3636,17 +3638,21 @@ function renderSalaryOverview(){
 
   var overdueCount=rows.filter(function(r){return r.status==='overdue';}).length;
   var scheduledCount=rows.filter(function(r){return r.status==='scheduled';}).length;
+  var checkingRows=rows.filter(function(r){return r.status==='checking';});
+  var checkingCount=checkingRows.length;
+  var totalChecking=checkingRows.reduce(function(a,r){return a+r.total;},0);
   var badges='';
   if(overdueCount>0)badges+='<span style="font-size:12px;color:#e74c3c;font-weight:500;background:#f8d7da;padding:3px 10px;border-radius:10px;margin-left:6px">⚠ 未払い '+overdueCount+'件・合計 '+fmt(totalOverdue)+'</span>';
+  if(checkingCount>0)badges+='<span style="font-size:12px;color:#1e40af;font-weight:500;background:#dbeafe;padding:3px 10px;border-radius:10px;margin-left:6px">🔍 確認中 '+checkingCount+'件・合計 '+fmt(totalChecking)+'</span>';
   if(scheduledCount>0)badges+='<span style="font-size:12px;color:#856404;font-weight:500;background:#fff3cd;padding:3px 10px;border-radius:10px;margin-left:6px">📅 入金予定 '+scheduledCount+'件</span>';
-  if(!overdueCount&&!scheduledCount)badges='<span style="font-size:12px;color:#155724;font-weight:500;background:#d4edda;padding:3px 10px;border-radius:10px;margin-left:6px">✓ すべて支払い済み</span>';
+  if(!overdueCount&&!scheduledCount&&!checkingCount)badges='<span style="font-size:12px;color:#155724;font-weight:500;background:#d4edda;padding:3px 10px;border-radius:10px;margin-left:6px">✓ すべて支払い済み</span>';
 
   var summaryHtml='<div class="card" style="margin-bottom:14px">'+
     '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:4px">'+
       '<div style="font-family:\'EB Garamond\',serif;font-size:16px;color:var(--green)">💰 全体の支払い状況</div>'+
       '<div>'+badges+'</div>'+
     '</div>'+
-    '<div style="font-size:10px;color:var(--gray-4)">「入金予定」は会期がまだ終わっていないイベント、「未払い」は会期が終わっているのにお支払いが済んでいないものです。</div>'+
+    '<div style="font-size:10px;color:var(--gray-4)">「入金予定」は会期がまだ終わっていないイベント、「未払い」は会期が終わっているのにお支払いが済んでいないもの、「確認中」は明細を販売員さんに確認してもらっている間のものです。状況のボタンを押すと選び直せます。</div>'+
   '</div>';
 
   if(!rows.length){
@@ -3658,15 +3664,13 @@ function renderSalaryOverview(){
     '<th>スタッフ</th><th>イベント</th><th>会期</th><th>金額</th><th>支払状況</th><th>編集</th><th>明細</th>'+
   '</tr></thead><tbody>';
   rows.forEach(function(r){
-    var rowBg=r.status==='overdue'?'#fff8f8':r.status==='scheduled'?'#fffdf5':'';
-    var btnCls=r.status==='overdue'?'paid-no':r.status==='scheduled'?'paid-scheduled':'paid-yes';
-    var btnLabel=r.status==='overdue'?'未払い':r.status==='scheduled'?'入金予定':'✓ 支払済';
+    var rowBg=r.status==='overdue'?'#fff8f8':r.status==='scheduled'?'#fffdf5':r.status==='checking'?'#f3f8ff':'';
     html+='<tr'+(rowBg?' style="background:'+rowBg+'"':'')+'>'+
       '<td><strong>'+r.staffName+'</strong></td>'+
       '<td><a href="javascript:void(0)" onclick="goToSalaryEvent(\''+r.evId+'\')" style="color:var(--green);text-decoration:none">'+r.evName+'</a></td>'+
       '<td class="text-sm text-muted">'+fmtDate(r.startDate)+'〜'+fmtDate(r.endDate)+'</td>'+
       '<td><strong>'+fmt(r.total)+'</strong></td>'+
-      '<td><button class="paid-badge '+btnCls+'" onclick="togglePaid(\''+r.evId+'\',\''+r.staffId+'\')">'+btnLabel+'</button></td>'+
+      '<td>'+payStatusButton(r.ev,r.staffId,r.sd)+'</td>'+
       '<td><button class="btn btn-edit btn-sm" onclick="goToSalaryEvent(\''+r.evId+'\')">✏️ 編集</button></td>'+
       '<td><button class="btn btn-outline btn-sm" onclick="previewPaySlip(\''+r.evId+'\',\''+r.staffId+'\')">📄 明細</button></td>'+
     '</tr>';
@@ -3894,7 +3898,7 @@ function renderSalaryPage(){
       '<td class="td-center"><strong>'+workH+'h</strong></td>'+
       detailUI+
       '<td><strong style="color:var(--green);font-size:13px">'+fmt(p.total)+'</strong></td>'+
-      '<td><button class="paid-badge '+(isPaid?'paid-yes':(isEventPast(ev)?'paid-no':'paid-scheduled'))+'" onclick="togglePaid(\''+id+'\',\''+sid+'\')">'+(isPaid?'✓ 支払済':(isEventPast(ev)?'未払い':'入金予定'))+'</button></td>'+
+      '<td>'+payStatusButton(ev,sid,sd)+'</td>'+
       '<td><button class="btn btn-outline btn-sm" onclick="previewPaySlip(\''+id+'\',\''+sid+'\')">📄 明細</button></td>'+
     '</tr>';
   });
@@ -3929,6 +3933,69 @@ function saveSalaryDataToServer(key,patch){
   google.script.run
     .withFailureHandler(function(e){console.error('給与データ保存エラー',e);showToast('⚠ 保存に失敗しました');})
     .updateSalaryEntry(key,patch);
+}
+
+// ── 支払状況：未払い（入金予定）→ 確認中 → 支払済 ──
+// 確認中＝明細を販売員さんに渡して確認してもらっている間（まだ払っていない）
+function getPayStatus(ev,sd){
+  sd=sd||{};
+  if(sd.paid)return'paid';
+  if(sd.checking)return'checking';
+  return isEventPast(ev)?'overdue':'scheduled';
+}
+var PAY_STATUS_VIEW={
+  overdue:{cls:'paid-no',label:'未払い'},
+  scheduled:{cls:'paid-scheduled',label:'入金予定'},
+  checking:{cls:'paid-checking',label:'🔍 確認中'},
+  paid:{cls:'paid-yes',label:'✓ 支払済'}
+};
+function payStatusButton(ev,staffId,sd,style){
+  var v=PAY_STATUS_VIEW[getPayStatus(ev,sd)];
+  return'<button class="paid-badge '+v.cls+'"'+(style?' style="'+style+'"':'')+' onclick="openPayMenu(event,\''+ev.id+'\',\''+staffId+'\')">'+v.label+'</button>';
+}
+function closePayMenu(){var m=document.getElementById('pay-menu');if(m)m.remove();}
+function openPayMenu(e,evId,staffId){
+  if(e)e.stopPropagation();
+  closePayMenu();
+  var ev=state.events.find(function(x){return x.id===evId;});if(!ev)return;
+  var sd=(state.salaryData||{})[evId+'|'+staffId]||{};
+  var cur=sd.paid?'paid':sd.checking?'checking':'unpaid';
+  var unpaidView=PAY_STATUS_VIEW[isEventPast(ev)?'overdue':'scheduled'];
+  var opts=[
+    {k:'unpaid',cls:unpaidView.cls,label:unpaidView.label},
+    {k:'checking',cls:'paid-checking',label:'🔍 確認中'},
+    {k:'paid',cls:'paid-yes',label:'✓ 支払済'}
+  ];
+  var m=document.createElement('div');m.id='pay-menu';m.className='pay-menu';
+  m.innerHTML=opts.map(function(o){
+    return'<button class="paid-badge '+o.cls+(o.k===cur?' current':'')+'" onclick="setPayStatus(\''+evId+'\',\''+staffId+'\',\''+o.k+'\')">'+o.label+'</button>';
+  }).join('');
+  document.body.appendChild(m);
+  var r=e&&e.currentTarget?e.currentTarget.getBoundingClientRect():{left:20,bottom:20};
+  var left=Math.min(r.left,window.innerWidth-m.offsetWidth-8);
+  var top=r.bottom+4;
+  if(top+m.offsetHeight>window.innerHeight-8)top=Math.max(8,r.top-m.offsetHeight-4);
+  m.style.left=Math.max(8,left)+'px';m.style.top=top+'px';
+}
+document.addEventListener('click',function(e){
+  var m=document.getElementById('pay-menu');
+  if(m&&!m.contains(e.target))closePayMenu();
+});
+function setPayStatus(evId,staffId,status,silent){
+  closePayMenu();
+  if(!state.salaryData)state.salaryData={};
+  var key=evId+'|'+staffId;
+  if(!state.salaryData[key])state.salaryData[key]={};
+  var sd=state.salaryData[key];
+  var patch={paid:status==='paid',checking:status==='checking'};
+  if(!!sd.paid===patch.paid&&!!sd.checking===patch.checking)return;
+  sd.paid=patch.paid;sd.checking=patch.checking;
+  saveSalaryDataToServer(key,patch);
+  syncPayStaffButton(evId);
+  renderSalaryPage();
+  var todo=document.getElementById('todo-content');
+  if(todo&&todo.offsetParent!==null)renderTodoList();
+  if(!silent)showToast(status==='paid'?'✓ 支払い完了':status==='checking'?'🔍 確認中にしました':'未払いに戻しました');
 }
 
 function togglePaid(evId,staffId){
@@ -4119,7 +4186,7 @@ function previewPaySlip(evId,staffId){
     '</div>'+
     // 支払状況
     '<div style="text-align:right;margin-top:8px">'+
-      '<span style="display:inline-block;padding:4px 14px;border-radius:20px;font-size:11px;'+(isPaid?'background:#d4edda;color:#155724':'background:#f8d7da;color:#721c24')+'">'+(isPaid?'✓ 支払済':'未払い')+'</span>'+
+      '<span style="display:inline-block;padding:4px 14px;border-radius:20px;font-size:11px;'+(isPaid?'background:#d4edda;color:#155724':sd.checking?'background:#dbeafe;color:#1e40af':'background:#f8d7da;color:#721c24')+'">'+(isPaid?'✓ 支払済':sd.checking?'ご確認ください':'未払い')+'</span>'+
     '</div>'+
     '<div style="font-size:9px;color:#c8c0b0;text-align:center;margin-top:20px;padding-top:12px;border-top:1px solid #e8e4dc">SAKA EVENT MANAGER</div>'+
   '</div>';
@@ -4127,6 +4194,7 @@ function previewPaySlip(evId,staffId){
   document.getElementById('payslip-inner').innerHTML=html;
   document.getElementById('payslip-overlay').classList.add('open');
   window._payslipFileName=paySlipFileName(ev,st);
+  window._payslipIds={evId:evId,staffId:staffId};
 }
 // PDF の保存名：「会期 百貨店名 販売員名」（例：20261201-1207 高島屋大阪店 山田花子）
 function paySlipFileName(ev,st){
@@ -4145,6 +4213,16 @@ function restorePaySlipTitle(){
 window.addEventListener('afterprint',restorePaySlipTitle);
 function closePaySlip(){document.getElementById('payslip-overlay').classList.remove('open');restorePaySlipTitle();}
 function printPaySlip(){
+  // 未払い（入金予定）の明細を印刷したら、自動で「確認中」にする（支払済・確認中はそのまま）
+  var ids=window._payslipIds;
+  if(ids){
+    var sd0=(state.salaryData||{})[ids.evId+'|'+ids.staffId]||{};
+    if(!sd0.paid&&!sd0.checking){
+      setPayStatus(ids.evId,ids.staffId,'checking',true);
+      previewPaySlip(ids.evId,ids.staffId);
+      showToast('🔍 確認中にしました（違うときは状況のボタンで戻せます）');
+    }
+  }
   var s=document.createElement('style');s.id='ps-print';
   s.textContent='@page{size:A4 portrait;margin:15mm;}@media print{body *{visibility:hidden!important;}#payslip-print,#payslip-print *{visibility:visible!important;}#payslip-print{position:fixed;top:0;left:0;width:100%;}}';
   document.head.appendChild(s);
