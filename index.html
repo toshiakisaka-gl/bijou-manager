@@ -1899,7 +1899,7 @@ tr:hover td{background:var(--cream);}
 <script type="module">
 // ===== バージョン情報 =====
 // 新しく書き出す(出力する)たびに、日付を YYYY.MM.DD 形式で更新してください
-const APP_VERSION = 'v2026.12.21-86';
+const APP_VERSION = 'v2026.12.21-87';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, doc, getDocs, setDoc, deleteDoc, onSnapshot, writeBatch, getDoc }
@@ -6790,7 +6790,8 @@ async function saveGuaranteeAdd() {
       if (!confirm(`売上に記録します。\n${o.productName} ${o.code} ${sizeEntries.map(([k, v]) => k + '号×' + v).join('、')}\n${saleDate}・${c.ch}・お客様の価格 ${c.unit.toLocaleString()}円/点（税抜）\nよろしいですか？`)) return;
       for (const [size, v] of sizeEntries) {
         const qty = parseFloat(v) || 1;
-        const price = c.actualUnit * qty, customerPrice = c.unit * qty, listPrice = listUnit * qty, cost = costUnit * qty;
+        // 売上の記録の金額は1点あたり（売上ページが ×点数 で合計する）。v2026.12.21-87
+        const price = c.actualUnit, customerPrice = c.unit, listPrice = listUnit, cost = costUnit;
         const entry = {
           type: 'sale', date: saleDate, product: p?.name || o.productName || '', code: p?.code || o.code || '',
           material: p?.material || o.material || '', size: String(size), qty,

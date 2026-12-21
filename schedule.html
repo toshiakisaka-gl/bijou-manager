@@ -452,7 +452,7 @@ input[type="time"]{-webkit-appearance:none;}
   <div id="google-login-error" style="display:none;color:#fff;font-size:12px;max-width:360px;line-height:1.7"></div>
 </div>
 <div id="toast"></div>
-<div id="app-version" style="position:fixed;bottom:6px;right:8px;font-size:9px;color:var(--gray-3);z-index:50;pointer-events:none">v2026.12.11-6</div>
+<div id="app-version" style="position:fixed;bottom:6px;right:8px;font-size:9px;color:var(--gray-3);z-index:50;pointer-events:none">v2026.12.21-7</div>
 
 <div id="loading-overlay" class="hidden">
   <div class="loading-spinner"></div>
@@ -841,6 +841,22 @@ input[type="time"]{-webkit-appearance:none;}
       <div class="form-group form-full mt-10"><label>備考 / スタッフへの連絡事項（PDFとシフト表に表示されます）</label><textarea id="ev-notes" rows="3" placeholder="例）接客時はブランドバッジ着用必須。昼休憩は交代制。搬入は初日10:00より。" style="resize:vertical"></textarea></div>
     </div>
     <div class="modal-footer"><button class="btn btn-outline" onclick="closeModal('event-modal')">キャンセル</button><button class="btn btn-primary" onclick="saveEvent()">保存</button></div>
+  </div>
+</div>
+
+<!-- 在庫管理（BIJOU）の売上の取り込み・詳細（v2026.12.21-7） -->
+<div class="overlay" id="bs-import-modal">
+  <div class="modal" style="max-width:520px">
+    <div class="modal-header"><div class="modal-title">📥 在庫管理の売上を取り込む</div><button class="modal-close" onclick="closeModal('bs-import-modal')">×</button></div>
+    <div class="modal-body" id="bs-import-body"></div>
+    <div class="modal-footer"><button class="btn btn-outline" onclick="closeModal('bs-import-modal')">キャンセル</button><button class="btn btn-primary" id="bs-import-save" onclick="saveBijouSalesImport()">この売上を入れる</button></div>
+  </div>
+</div>
+<div class="overlay" id="bs-detail-modal">
+  <div class="modal" style="max-width:900px">
+    <div class="modal-header"><div class="modal-title">📋 売上の詳細（在庫管理）</div><button class="modal-close" onclick="closeModal('bs-detail-modal')">×</button></div>
+    <div class="modal-body" id="bs-detail-body"></div>
+    <div class="modal-footer"><button class="btn btn-outline" id="bs-detail-reimport">📥 取り込み直す</button><button class="btn btn-primary" onclick="closeModal('bs-detail-modal')">閉じる</button></div>
   </div>
 </div>
 
@@ -1708,6 +1724,137 @@ function openModal(id){document.getElementById(id).classList.add('open');}
 function closeModal(id){document.getElementById(id).classList.remove('open');}
 document.querySelectorAll('.overlay').forEach(function(el){el.addEventListener('click',function(e){if(e.target===el)el.classList.remove('open');});});
 
+
+// ── 在庫管理（BIJOU）の売上を取り込む（v2026.12.21-7） ──
+// イベントの期間（初日〜最終日）の売上を BIJOU から読み、選んだ販売場所の分を合計して、イベントの売上の欄に入れる。
+// BIJOU のデータは読むだけで書きかえない。イベントには合計（税込・税抜・入金）と、選んだ販売場所だけを残す。
+// 売上の記録の金額は1点あたり。合計は ×点数 で出す（BIJOU の売上ページと同じ計算）。
+var bsImport = null; // { evId, sales:[...], locs:[{name,count}] }
+
+function bsEsc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function bsNorm(s){return String(s||'').replace(/[髙]/g,'高').replace(/[\s\u3000・()（）]/g,'').replace(/(百貨店|本店|店)/g,'');}
+// 名前が似ているか：共通する3文字以上のつながりがあれば似ているとみなす（例：高島屋大阪店 と 大阪髙島屋）
+function bsSimilar(a,b){
+  a=bsNorm(a);b=bsNorm(b);if(!a||!b)return false;
+  if(a.indexOf(b)>=0||b.indexOf(a)>=0)return true;
+  for(var i=0;i+3<=a.length;i++){if(b.indexOf(a.substr(i,3))>=0)return true;}
+  return false;
+}
+function bsLocName(s){return (s.saleLocation||'').trim()||'（販売場所なし）';}
+function bsIsDept(s){var t=s.salesType||'';return t.indexOf('百貨店')>=0||t.indexOf('DRESSLAVE')>=0||t.indexOf('その他')>=0;}
+// 1件の金額（×点数）
+function bsAmounts(s){
+  var q=Number(s.qty)||1;
+  var ex=Number(s.customerPrice)||(bsIsDept(s)?(Number(s.listPrice)||Number(s.price)):Number(s.price))||0;
+  var inc=Number(s.customerPriceWithTax)||Math.round(ex*1.1);
+  if(!s.customerPrice&&!s.customerPriceWithTax)inc=Math.round(ex*1.1);
+  return {qty:q,ex:ex*q,inc:inc*q,net:(Number(s.price)||0)*q};
+}
+function bsSum(list){
+  return list.reduce(function(t,s){var a=bsAmounts(s);t.qty+=a.qty;t.ex+=a.ex;t.inc+=a.inc;t.net+=a.net;t.count++;return t;},{qty:0,ex:0,inc:0,net:0,count:0});
+}
+function bsYen(n){return '¥'+Number(n||0).toLocaleString('ja-JP');}
+
+async function openBijouSalesImport(evId){
+  var ev=state.events.find(function(e){return e.id===evId;});if(!ev)return;
+  if(!ev.startDate||!ev.endDate){alert('イベントの初日と最終日を先に入れてください');return;}
+  if(!window.fetchBijouSales){alert('まだ読み込みの準備ができていません。少し待ってからもう一度押してください');return;}
+  showLoading();
+  var sales;
+  try{sales=await window.fetchBijouSales(ev.startDate,ev.endDate);}
+  catch(e){hideLoading();alert('在庫管理の売上を読めませんでした: '+(e&&e.message?e.message:e));return;}
+  hideLoading();
+  var m={};sales.forEach(function(s){var n=bsLocName(s);m[n]=(m[n]||0)+1;});
+  var locs=Object.keys(m).map(function(n){return{name:n,count:m[n]};}).sort(function(a,b){return b.count-a.count;});
+  bsImport={evId:evId,sales:sales,locs:locs};
+  var saved=Array.isArray(ev.bijouLocations)?ev.bijouLocations:null;
+  var html='<div style="font-size:12px;color:var(--gray-4);margin-bottom:10px">'+bsEsc(ev.storeName)+'　'+fmtDate(ev.startDate)+'〜'+fmtDate(ev.endDate)+' の在庫管理の売上：'+sales.length+'件</div>';
+  if(!locs.length){html+='<div style="padding:16px;text-align:center;color:var(--gray-4)">この期間の売上は在庫管理にありません</div>';}
+  else{
+    html+='<div style="font-size:12px;font-weight:600;margin-bottom:6px">このイベントの売上にする販売場所を選んでください</div>';
+    html+='<div style="border:1px solid var(--gray-2);border-radius:8px;padding:6px 10px;margin-bottom:12px">';
+    locs.forEach(function(l,i){
+      var on=saved?saved.indexOf(l.name)>=0:bsSimilar(l.name,ev.storeName);
+      html+='<label style="display:flex;align-items:center;gap:8px;padding:5px 0;font-size:13px;cursor:pointer"><input type="checkbox" class="bs-loc" data-i="'+i+'" '+(on?'checked':'')+' onchange="renderBijouSalesSum()"> <span style="flex:1">'+bsEsc(l.name)+'</span><span style="color:var(--gray-4);font-size:11px">'+l.count+'件</span></label>';
+    });
+    html+='</div><div id="bs-sum" style="font-size:13px;margin-bottom:6px"></div>';
+    html+='<div style="font-size:11px;color:var(--gray-4)">「売上（実績）」の欄に税込の合計を入れます。税抜・入金額・点数・件数もいっしょに残します。在庫管理のデータは変わりません。</div>';
+  }
+  document.getElementById('bs-import-body').innerHTML=html;
+  document.getElementById('bs-import-save').style.display=locs.length?'':'none';
+  openModal('bs-import-modal');
+  renderBijouSalesSum();
+}
+function bsPickedLocs(){
+  if(!bsImport)return[];
+  return Array.prototype.slice.call(document.querySelectorAll('.bs-loc')).filter(function(c){return c.checked;}).map(function(c){return bsImport.locs[Number(c.dataset.i)].name;});
+}
+function bsPickedSales(locs){
+  return bsImport.sales.filter(function(s){return locs.indexOf(bsLocName(s))>=0;});
+}
+function renderBijouSalesSum(){
+  var el=document.getElementById('bs-sum');if(!el||!bsImport)return;
+  var t=bsSum(bsPickedSales(bsPickedLocs()));
+  el.innerHTML='<div style="display:grid;grid-template-columns:auto 1fr;gap:3px 14px">'+
+    '<span style="color:var(--gray-4)">税込</span><strong>'+bsYen(t.inc)+'</strong>'+
+    '<span style="color:var(--gray-4)">税抜</span><span>'+bsYen(t.ex)+'</span>'+
+    '<span style="color:var(--gray-4)">入金（掛け率のあと・税抜）</span><span>'+bsYen(t.net)+'</span>'+
+    '<span style="color:var(--gray-4)">点数・件数</span><span>'+t.qty+'点・'+t.count+'件</span></div>';
+}
+function saveBijouSalesImport(){
+  if(!bsImport)return;
+  var ev=state.events.find(function(e){return e.id===bsImport.evId;});if(!ev)return;
+  var locs=bsPickedLocs();
+  if(!locs.length){alert('販売場所を1つ以上選んでください');return;}
+  var t=bsSum(bsPickedSales(locs));
+  if(ev.sales&&Number(ev.sales)!==t.inc&&!confirm('今の売上 '+bsYen(ev.sales)+' を、'+bsYen(t.inc)+'（税込）に置きかえます。よろしいですか？'))return;
+  var patch={sales:t.inc,salesExTax:t.ex,salesNet:t.net,bijouItems:t.qty,bijouCount:t.count,bijouLocations:locs,bijouSalesAt:new Date().toISOString()};
+  Object.assign(ev,patch);
+  google.script.run.withSuccessHandler(function(){showToast('✓ 在庫管理の売上を取り込みました');}).updateEventFields(ev.id,patch);
+  closeModal('bs-import-modal');
+  renderScheduleTable();if(typeof renderDetail==='function')renderDetail();
+  if(document.getElementById('detail-panel').classList.contains('open'))openPanel(ev.id);
+}
+
+// 売上の詳細：保存した販売場所で、もう一度在庫管理から読んで1件ずつ出す（お客様の名前は出さない）
+async function openBijouSalesDetail(evId){
+  var ev=state.events.find(function(e){return e.id===evId;});if(!ev)return;
+  var locs=Array.isArray(ev.bijouLocations)?ev.bijouLocations:[];
+  if(!locs.length){openBijouSalesImport(evId);return;}
+  showLoading();
+  var sales;
+  try{sales=await window.fetchBijouSales(ev.startDate,ev.endDate);}
+  catch(e){hideLoading();alert('在庫管理の売上を読めませんでした: '+(e&&e.message?e.message:e));return;}
+  hideLoading();
+  var list=sales.filter(function(s){return locs.indexOf(bsLocName(s))>=0;}).sort(function(a,b){return String(a.date).localeCompare(String(b.date));});
+  var t=bsSum(list);
+  var html='<div style="font-size:12px;color:var(--gray-4);margin-bottom:8px">'+bsEsc(ev.storeName)+'　'+fmtDate(ev.startDate)+'〜'+fmtDate(ev.endDate)+'　販売場所：'+locs.map(bsEsc).join('、')+'</div>';
+  html+='<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:13px;margin-bottom:10px"><span>税込 <strong>'+bsYen(t.inc)+'</strong></span><span>税抜 '+bsYen(t.ex)+'</span><span>入金 '+bsYen(t.net)+'</span><span>'+t.qty+'点・'+t.count+'件</span></div>';
+  if(ev.budget)html+='<div style="font-size:12px;margin-bottom:10px">予算 '+bsYen(ev.budget)+' → 達成 '+(t.inc/ev.budget*100).toFixed(1)+'%（税込で計算）</div>';
+  if(ev.sales&&Number(ev.sales)!==t.inc)html+='<div style="font-size:11px;color:#c0392b;margin-bottom:8px">⚠️ 取り込んだあとに在庫管理の売上が変わっています（イベントの売上 '+bsYen(ev.sales)+'）。「📥 取り込み直す」で最新にできます。</div>';
+  html+='<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr style="background:var(--gray-1,#f5f5f5)">'+
+    ['日付','区分','商品名','型番','金種','サイズ','点数','税込','税抜','入金'].map(function(h){return '<th style="padding:5px 6px;text-align:left;white-space:nowrap">'+h+'</th>';}).join('')+'</tr></thead><tbody>';
+  list.forEach(function(s){
+    var a=bsAmounts(s);
+    html+='<tr style="border-top:1px solid var(--gray-2)">'+
+      '<td style="padding:4px 6px;white-space:nowrap">'+bsEsc(String(s.date||'').slice(5).replace('-','/'))+'</td>'+
+      '<td style="padding:4px 6px;white-space:nowrap">'+bsEsc(s.salesType)+'</td>'+
+      '<td style="padding:4px 6px">'+bsEsc(s.product)+(s.guaranteeNo?' <span style="color:#a08040">🎫'+bsEsc(s.guaranteeNo)+'</span>':'')+'</td>'+
+      '<td style="padding:4px 6px;white-space:nowrap">'+bsEsc(s.code)+'</td>'+
+      '<td style="padding:4px 6px">'+bsEsc(s.material)+'</td>'+
+      '<td style="padding:4px 6px">'+bsEsc(s.size)+'</td>'+
+      '<td style="padding:4px 6px;text-align:right">'+a.qty+'</td>'+
+      '<td style="padding:4px 6px;text-align:right;white-space:nowrap">'+bsYen(a.inc)+'</td>'+
+      '<td style="padding:4px 6px;text-align:right;white-space:nowrap">'+bsYen(a.ex)+'</td>'+
+      '<td style="padding:4px 6px;text-align:right;white-space:nowrap">'+bsYen(a.net)+'</td></tr>';
+  });
+  if(!list.length)html+='<tr><td colspan="10" style="padding:14px;text-align:center;color:var(--gray-4)">売上がありません</td></tr>';
+  html+='</tbody></table></div>';
+  document.getElementById('bs-detail-body').innerHTML=html;
+  document.getElementById('bs-detail-reimport').onclick=function(){closeModal('bs-detail-modal');openBijouSalesImport(evId);};
+  openModal('bs-detail-modal');
+}
+
 // ── SIDE PANEL ──
 function openPanel(id){
   var ev=state.events.find(function(e){return e.id===id;});if(!ev)return;
@@ -1725,7 +1872,9 @@ function openPanel(id){
     var hf=ev.hotelNeeded==='確保済'?'#155724':ev.hotelNeeded==='未確保'?'#721c24':'#856404';
     body+='<div class="panel-row"><strong>ホテル</strong><span style="background:'+hc+';color:'+hf+';padding:1px 7px;border-radius:10px;font-size:10px">'+ev.hotelNeeded+'</span>'+(ev.hotelMemo?' <span style="font-size:10px;color:var(--text-light)">'+ev.hotelMemo+'</span>':'')+'</div>';
   }
-  if(ev.sales)body+='<div class="panel-row"><strong>売上</strong>'+fmt(ev.sales)+' / '+fmt(ev.budget)+'</div>';
+  if(ev.sales)body+='<div class="panel-row"><strong>売上</strong>'+fmt(ev.sales)+(ev.salesExTax?' <span style="font-size:10px;color:var(--gray-4)">（税抜 '+fmt(ev.salesExTax)+'）</span>':'')+' / '+fmt(ev.budget)+'</div>';
+  body+='<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 2px"><button class="btn btn-outline btn-sm" onclick="openBijouSalesImport(\''+id+'\')">📥 在庫管理の売上を取り込む</button>'+(Array.isArray(ev.bijouLocations)&&ev.bijouLocations.length?'<button class="btn btn-outline btn-sm" onclick="openBijouSalesDetail(\''+id+'\')">📋 売上の詳細</button>':'')+'</div>';
+  if(ev.bijouSalesAt)body+='<div style="font-size:10px;color:var(--gray-4);margin-bottom:4px">在庫管理から取り込み：'+String(ev.bijouSalesAt).slice(0,10).replace(/-/g,'/')+'・'+(ev.bijouItems||0)+'点・入金 '+fmt(ev.salesNet)+'</div>';
   body+='<div style="margin-top:12px;border-top:1px solid var(--gray-2);padding-top:10px"><div style="font-size:10px;color:var(--gray-4);margin-bottom:6px">チェックリスト</div>';
   body+='<div class="checklist-grid">';
   [{l:'DM',ok:ev.hasDm==='あり'},{l:'DM発送',ok:ev.dmStatus==='発送済'},{l:'詳細メール',ok:ev.hasEmail==='済'},{l:'シフト確保',ok:ev.shiftConfirmed==='済'},{l:'詳細書',ok:ev.hasDetailDoc==='済'},{l:'お礼',ok:ev.hasThanks==='済'}].forEach(function(it){body+='<div class="checklist-item '+(it.ok?'done':'undone')+'">'+(it.ok?'✅':'⬜')+' '+it.l+'</div>';});
@@ -4890,7 +5039,7 @@ setTimeout(function(){if(!window.google)firebaseLoadFailed();},15000);
 // 画面側のコードはそのままで、保存先だけを Firestore に置き換える（google.script.run と同じ呼び方で動く）
 // データはすべて sched_ で始まる場所に保存し、BIJOU のデータとは混ぜない
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, onSnapshot, writeBatch, deleteField, terminate, clearIndexedDbPersistence }
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, onSnapshot, writeBatch, deleteField, terminate, clearIndexedDbPersistence, getDocs, query, where }
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut }
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
@@ -5088,6 +5237,15 @@ function makeRunner() {
   return r;
 }
 window.google = { script: { get run() { return makeRunner(); } } };
+
+// 在庫管理（BIJOU）の売上を、日付の範囲で読む（読むだけ。BIJOU の history は書きかえない）。v2026.12.21-7
+// 「過去データインポート」は BIJOU の売上ページと同じく除く
+window.fetchBijouSales = async function (from, to) {
+  const snap = await getDocs(query(collection(db, 'history'), where('date', '>=', from), where('date', '<=', to)));
+  const out = [];
+  snap.forEach(d => { const h = d.data(); if (h.type === 'sale' && !String(h.salesType || '').includes('過去データインポート')) out.push(Object.assign({ _id: d.id }, h)); });
+  return out;
+};
 
 // ── バックアップの取り込み（id ごとに足し合わせる。今あるデータは消さない） ──
 async function chunkCommit(writers) {
