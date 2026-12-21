@@ -920,6 +920,7 @@ tr:hover td{background:var(--cream);}
         <select class="form-control" id="sales-type-filter" onchange="renderSales()">
           <option value="">全て</option>
           <option value="店頭販売">店頭販売</option>
+          <option value="__store_all">店頭（オーダーも含む）</option>
           <option value="百貨店販売">百貨店販売</option>
           <option value="その他販売">その他販売</option>
           <option value="DRESSLAVE">DRESSLAVE販売</option>
@@ -1898,7 +1899,7 @@ tr:hover td{background:var(--cream);}
 <script type="module">
 // ===== バージョン情報 =====
 // 新しく書き出す(出力する)たびに、日付を YYYY.MM.DD 形式で更新してください
-const APP_VERSION = 'v2026.12.21-85';
+const APP_VERSION = 'v2026.12.21-86';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, doc, getDocs, setDoc, deleteDoc, onSnapshot, writeBatch, getDoc }
@@ -6771,6 +6772,7 @@ async function saveGuaranteeAdd() {
     const o = customerOrders.find(x => x.id === gtAddPick.id);
     if (!o) { toast('お客様オーダーが見つかりません', 'error'); return; }
     const sizeEntries = _gtSizes(o);
+    // 商品の今の名前・型番を先に使う（お客様オーダーには型番をそろえる前の古い型番が残っていることがあるため。v2026.12.21-86）
     const p = products.find(x => x.id === o.productId);
     const recordSale = !!document.getElementById('gt-add-record-sale')?.checked;
     if (recordSale) {
@@ -6790,8 +6792,8 @@ async function saveGuaranteeAdd() {
         const qty = parseFloat(v) || 1;
         const price = c.actualUnit * qty, customerPrice = c.unit * qty, listPrice = listUnit * qty, cost = costUnit * qty;
         const entry = {
-          type: 'sale', date: saleDate, product: o.productName || p?.name || '', code: o.code || p?.code || '',
-          material: o.material || p?.material || '', size: String(size), qty,
+          type: 'sale', date: saleDate, product: p?.name || o.productName || '', code: p?.code || o.code || '',
+          material: p?.material || o.material || '', size: String(size), qty,
           location: LOCATIONS[loc], salesType: soldType,
           price, customerPrice, listPrice, cost,
           priceWithTax: Math.round(price * 1.1), customerPriceWithTax: Math.round(customerPrice * 1.1),
@@ -6809,9 +6811,9 @@ async function saveGuaranteeAdd() {
     } else {
       const entry = {
         date: _gtToday(),
-        product: o.productName || p?.name || '',
-        code: o.code || p?.code || '',
-        material: o.material || p?.material || '',
+        product: p?.name || o.productName || '',
+        code: p?.code || o.code || '',
+        material: p?.material || o.material || '',
         size: sizeEntries.map(([k]) => k).join('・'),
         price: p?.price || 0,
         customerName: o.customerName || '',
@@ -7054,7 +7056,9 @@ function renderSales() {
   if (from) sales = sales.filter(s => s.date >= from);
   if (to) sales = sales.filter(s => s.date <= to);
   if (loc) sales = sales.filter(s => s.location === loc);
-  if (type) sales = sales.filter(s => (s.salesType||'').includes(type));
+  // 「店頭（オーダーも含む）」：店頭販売と、お店で受けたオーダー販売（区分が「オーダー販売」で始まるもの）をいっしょに出す（v2026.12.21-86）
+  if (type === '__store_all') sales = sales.filter(s => { const t = s.salesType || ''; return t.startsWith('店頭販売') || t.startsWith('オーダー販売'); });
+  else if (type) sales = sales.filter(s => (s.salesType||'').includes(type));
 
   // 「今の原価で計算する」：表示だけ、今の商品の原価に置き換える（売上の記録・Excel出力は変えない）
   const useCurrentCost = !STORE_MODE && document.getElementById('sales-use-current-cost')?.checked;
