@@ -1898,7 +1898,7 @@ tr:hover td{background:var(--cream);}
 <script type="module">
 // ===== バージョン情報 =====
 // 新しく書き出す(出力する)たびに、日付を YYYY.MM.DD 形式で更新してください
-const APP_VERSION = 'v2026.12.21-84';
+const APP_VERSION = 'v2026.12.21-85';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, doc, getDocs, setDoc, deleteDoc, onSnapshot, writeBatch, getDoc }
@@ -6537,16 +6537,19 @@ function exportGuaranteeExcel() {
 }
 window.exportGuaranteeExcel = exportGuaranteeExcel;
 
-// ===== ギャランティ番号をあとから付ける（v2026.12.21-84） =====
+// ===== ギャランティ番号をあとから付ける（v2026.12.21-84、v2026.12.21-85 で追加） =====
 // オーダー品を出荷するときなど、販売のときに番号を入れていなかった商品に番号を付ける。
 // ・オーダー販売の記録から選ぶ → その売上の記録に番号を付ける（売上ページにも 🎫 が出る）
-// ・お客様オーダーから選ぶ → ギャランティ専用の記録（guaranteeRecords）に残す（売上の数字は変わらない）
-// 在庫・売上の金額・オーダー中の数には一切さわらない。
+// ・お客様オーダーから選ぶ → ギャランティ専用の記録（guaranteeRecords）に残す
+//   「売上にも記録する」にチェックすると、オーダー販売の売上として記録し、そこに番号を付ける（v-85）
+// ・「お渡し済みも出す」で、お渡し済みのお客様オーダーも ⚠️ 付きで選べる（v-85）
+// 在庫・オーダー中の数には一切さわらない（オーダー品はお渡し済みなどで処理済みのため）。
 let gtAddPick = null; // { kind:'sale'|'order', id }
 
 function _gtEsc(v) { return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function _gtName(n) { return String(n || '').replace(/[\s　]/g, '').replace(/様$/, ''); }
 function _gtToday() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
+function _gtSizes(o) { return Object.entries(o.sizes || {}).filter(([, v]) => (parseFloat(v) || 0) > 0); }
 
 function _gtAllNos() {
   return new Set([
@@ -6556,18 +6559,19 @@ function _gtAllNos() {
 }
 
 // 選べる候補を集める
-function gtAddCandidates(showAllSales) {
+function gtAddCandidates(showAllSales, showDelivered) {
   const sales = getSalesData()
     .filter(h => !String(h.guaranteeNo || '').trim())
     .filter(h => showAllSales || String(h.salesType || '').includes('オーダー'))
     .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
-  // お客様オーダー：お渡し済み以外で、同じお客様・同じ商品・同じ号数のオーダー販売の記録がないもの
+  // お客様オーダー：同じお客様・同じ商品・同じ号数のオーダー販売の記録がないもの（お渡し済みは showDelivered のときだけ）
   const allOrderSales = history.filter(h => h.type === 'sale' && String(h.salesType || '').includes('オーダー'));
   const gtOrderIds = new Set(guaranteeRecords.map(r => r.customerOrderId).filter(Boolean));
   const orders = (customerOrders || [])
-    .filter(o => o.status !== 'お渡し済み' && !gtOrderIds.has(o.id))
+    .filter(o => (showDelivered || o.status !== 'お渡し済み') && !gtOrderIds.has(o.id))
     .filter(o => {
-      const sizes = Object.keys(o.sizes || {}).filter(s => (parseFloat(o.sizes[s]) || 0) > 0);
+      if (allOrderSales.some(h => h.customerOrderId && h.customerOrderId === o.id)) return false;
+      const sizes = _gtSizes(o).map(([k]) => k);
       return !allOrderSales.some(h => h.code === o.code && sizes.includes(String(h.size)) && _gtName(h.customerName) === _gtName(o.customerName));
     })
     .sort((a, b) => String(b.orderDate || '').localeCompare(String(a.orderDate || '')));
@@ -6577,17 +6581,19 @@ function gtAddCandidates(showAllSales) {
 function openGuaranteeAdd() {
   gtAddPick = null;
   document.getElementById('gt-add-dialog')?.remove();
+  const locOpts = ['kyoto','main','dresslave','okinawa'].map(l => `<option value="${l}">${_gtEsc(LOCATIONS[l])}</option>`).join('');
   const dialog = document.createElement('div');
   dialog.id = 'gt-add-dialog';
   dialog.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;';
   dialog.innerHTML = `
     <div style="background:white;border-radius:14px;padding:22px;max-width:640px;width:100%;max-height:92vh;overflow-y:auto;box-shadow:0 12px 48px rgba(0,0,0,0.3);" onclick="event.stopPropagation()">
       <div style="font-family:'Cormorant Garamond',serif;font-size:20px;margin-bottom:4px;">🎫 ギャランティ番号を付ける</div>
-      <p style="font-size:11px;color:#9A9080;margin-bottom:12px;">オーダー品を出荷するときなど、あとから番号を付けます。在庫・売上の金額・オーダー中の数は変わりません。</p>
+      <p style="font-size:11px;color:#9A9080;margin-bottom:12px;">オーダー品を出荷するときなど、あとから番号を付けます。在庫・オーダー中の数は変わりません。</p>
 
       <div style="font-size:12px;font-weight:600;margin-bottom:6px;">① 商品を選ぶ</div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
         <input type="text" id="gt-add-search" class="form-control" placeholder="お客様名・商品名・型番で検索..." style="font-size:12px;flex:1;min-width:180px;" oninput="renderGuaranteeAddList()">
+        <label style="font-size:11px;display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="gt-add-delivered" onchange="renderGuaranteeAddList()"> お渡し済みも出す</label>
         <label style="font-size:11px;display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="gt-add-allsales" onchange="renderGuaranteeAddList()"> オーダー以外の販売も出す</label>
       </div>
       <div id="gt-add-list" style="max-height:300px;overflow-y:auto;border:1px solid #E8D5B0;border-radius:8px;padding:8px;margin-bottom:14px;"></div>
@@ -6601,6 +6607,31 @@ function openGuaranteeAdd() {
           <input type="text" id="gt-add-cert" class="form-control" style="font-size:13px;"></div>
       </div>
       <div id="gt-add-no-warn" style="font-size:11px;color:#C25C5C;min-height:16px;margin-bottom:10px;"></div>
+
+      <div id="gt-add-sale-box" style="display:none;border:1px solid #E8D5B0;border-radius:8px;padding:10px 12px;margin-bottom:14px;background:#FFFCF6;">
+        <label style="font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="gt-add-record-sale" onchange="gtAddToggleSale()"> ③ 売上にも記録する（まだ売上に付けていないとき）
+        </label>
+        <div id="gt-add-sale-fields" style="display:none;margin-top:10px;">
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+            <div style="flex:1;min-width:130px;"><label style="font-size:11px;">販売日</label>
+              <input type="date" id="gt-add-sale-date" class="form-control" value="${_gtToday()}" style="font-size:12px;"></div>
+            <div style="flex:1;min-width:130px;"><label style="font-size:11px;">売った所</label>
+              <select id="gt-add-sale-channel" class="form-control" style="font-size:12px;" onchange="gtAddChannelChanged()">
+                <option value="店頭">店頭</option><option value="百貨店" selected>百貨店</option><option value="DRESSLAVE">DRESSLAVE</option><option value="その他">その他</option>
+              </select></div>
+            <div style="flex:1;min-width:90px;" id="gt-add-rate-wrap"><label style="font-size:11px;">掛け率（%）</label>
+              <input type="number" id="gt-add-sale-rate" class="form-control" value="70" min="1" max="100" style="font-size:12px;" oninput="gtAddUpdateSum()"></div>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+            <div style="flex:1;min-width:150px;"><label style="font-size:11px;">お客様の価格（1点・税抜）</label>
+              <input type="number" id="gt-add-sale-price" class="form-control" style="font-size:12px;" oninput="gtAddUpdateSum()"></div>
+            <div style="flex:1;min-width:150px;"><label style="font-size:11px;">拠点</label>
+              <select id="gt-add-sale-loc" class="form-control" style="font-size:12px;">${locOpts}</select></div>
+          </div>
+          <div id="gt-add-sale-sum" style="font-size:11px;color:#6F6D69;"></div>
+        </div>
+      </div>
 
       <div style="display:flex;gap:8px;">
         <button onclick="saveGuaranteeAdd()" style="flex:1;padding:10px;background:#C9A96E;color:#2C2C2C;border:none;border-radius:8px;font-size:13px;cursor:pointer;font-weight:500;">この番号を付ける</button>
@@ -6619,7 +6650,8 @@ function renderGuaranteeAddList() {
   if (!el) return;
   const q = (document.getElementById('gt-add-search')?.value || '').trim().toLowerCase();
   const showAll = !!document.getElementById('gt-add-allsales')?.checked;
-  const { sales, orders } = gtAddCandidates(showAll);
+  const showDelivered = !!document.getElementById('gt-add-delivered')?.checked;
+  const { sales, orders } = gtAddCandidates(showAll, showDelivered);
   const hit = (...xs) => !q || xs.join(' ').toLowerCase().includes(q);
   const row = (kind, id, html) => {
     const on = gtAddPick && gtAddPick.kind === kind && gtAddPick.id === id;
@@ -6636,9 +6668,11 @@ function renderGuaranteeAddList() {
     : '<div style="font-size:11px;color:#9A9080;padding:4px;">ありません</div>';
   html += `<div style="font-size:11px;font-weight:600;color:#8B6914;margin:10px 0 4px;">お客様オーダー（販売の記録がないもの）：${o.length}件</div>`;
   html += o.length ? o.map(x => {
-      const sizes = Object.entries(x.sizes || {}).filter(([, v]) => (parseFloat(v) || 0) > 0).map(([k, v]) => `${k}号×${v}`).join('、');
+      const sizes = _gtSizes(x).map(([k, v]) => `${k}号×${v}`).join('、');
+      const done = x.status === 'お渡し済み';
       return row('order', x.id, `
       <strong>${_gtEsc(x.customerName) || '（お名前なし）'}</strong>　オーダー日 ${_gtEsc(x.orderDate)}
+      ${done ? `<span style="font-size:10px;color:#C25C5C;background:#FBECEC;border-radius:3px;padding:1px 6px;margin-left:4px;">⚠️ お渡し済み${x.deliveredDate ? '（' + _gtEsc(x.deliveredDate) + '）' : ''}</span>` : ''}
       <div style="color:#6F6D69;">${_gtEsc(x.productName)} ${_gtEsc(x.code)} ${_gtEsc(x.material)} / ${_gtEsc(sizes)}・${_gtEsc(x.orderLocation)}・${_gtEsc(x.status)}</div>`);
     }).join('')
     : '<div style="font-size:11px;color:#9A9080;padding:4px;">ありません</div>';
@@ -6649,16 +6683,63 @@ window.renderGuaranteeAddList = renderGuaranteeAddList;
 function gtAddSelect(kind, id) {
   gtAddPick = { kind, id };
   const el = document.getElementById('gt-add-picked');
+  const saleBox = document.getElementById('gt-add-sale-box');
   if (kind === 'sale') {
     const h = history.find(x => x._id === id);
     if (el && h) el.innerHTML = `選んだもの：<strong style="color:#2C2C2C;">${_gtEsc(h.customerName) || '（お名前なし）'}</strong>・${_gtEsc(h.product)} ${_gtEsc(h.code)} ${_gtEsc(h.size)}号（${_gtEsc(h.date)} の販売）→ この売上の記録に番号を付けます`;
+    if (saleBox) saleBox.style.display = 'none';
+    const cb = document.getElementById('gt-add-record-sale'); if (cb) cb.checked = false;
   } else {
     const o = customerOrders.find(x => x.id === id);
-    if (el && o) el.innerHTML = `選んだもの：<strong style="color:#2C2C2C;">${_gtEsc(o.customerName) || '（お名前なし）'}</strong>・${_gtEsc(o.productName)} ${_gtEsc(o.code)}（オーダー日 ${_gtEsc(o.orderDate)}）→ ギャランティ専用の記録として残します`;
+    if (el && o) el.innerHTML = `選んだもの：<strong style="color:#2C2C2C;">${_gtEsc(o.customerName) || '（お名前なし）'}</strong>・${_gtEsc(o.productName)} ${_gtEsc(o.code)}（オーダー日 ${_gtEsc(o.orderDate)}）${o.status === 'お渡し済み' ? '<span style="color:#C25C5C;">　⚠️ お渡し済み</span>' : ''}`;
+    if (saleBox) saleBox.style.display = 'block';
+    const p = o && products.find(x => x.id === o.productId);
+    const priceEl = document.getElementById('gt-add-sale-price');
+    if (priceEl) priceEl.value = p?.price || '';
+    // 拠点：受付が京都店舗なら京都、それ以外はメイン在庫を最初に選んでおく
+    const locEl = document.getElementById('gt-add-sale-loc');
+    if (locEl && o) locEl.value = (o.orderLocation === LOCATIONS.kyoto) ? 'kyoto' : 'main';
+    gtAddUpdateSum();
   }
   renderGuaranteeAddList();
 }
 window.gtAddSelect = gtAddSelect;
+
+function gtAddToggleSale() {
+  const on = !!document.getElementById('gt-add-record-sale')?.checked;
+  const f = document.getElementById('gt-add-sale-fields');
+  if (f) f.style.display = on ? 'block' : 'none';
+  gtAddUpdateSum();
+}
+window.gtAddToggleSale = gtAddToggleSale;
+
+function gtAddChannelChanged() {
+  const ch = document.getElementById('gt-add-sale-channel')?.value;
+  const rateEl = document.getElementById('gt-add-sale-rate');
+  const wrap = document.getElementById('gt-add-rate-wrap');
+  if (wrap) wrap.style.display = ch === '店頭' ? 'none' : 'block';
+  if (rateEl) rateEl.value = ch === 'DRESSLAVE' ? (settings.dresslaveRate || 70) : (settings.deptRate || 70);
+  gtAddUpdateSum();
+}
+window.gtAddChannelChanged = gtAddChannelChanged;
+
+// 売上にする内容を計算する（画面の表示と保存の両方で使う）
+function gtAddSaleCalc() {
+  const ch = document.getElementById('gt-add-sale-channel')?.value || '百貨店';
+  const rate = ch === '店頭' ? 1 : (parseInt(document.getElementById('gt-add-sale-rate')?.value) || 70) / 100;
+  const unit = parseFloat(document.getElementById('gt-add-sale-price')?.value) || 0;
+  return { ch, rate, unit, actualUnit: Math.round(unit * rate) };
+}
+
+function gtAddUpdateSum() {
+  const el = document.getElementById('gt-add-sale-sum');
+  if (!el || !gtAddPick || gtAddPick.kind !== 'order') return;
+  const o = customerOrders.find(x => x.id === gtAddPick.id);
+  const qty = o ? _gtSizes(o).reduce((a, [, v]) => a + (parseFloat(v) || 0), 0) : 1;
+  const c = gtAddSaleCalc();
+  el.textContent = `お客様の価格 ${(c.unit * qty).toLocaleString()}円（税込 ${Math.round(c.unit * qty * 1.1).toLocaleString()}円）→ 入金 ${(c.actualUnit * qty).toLocaleString()}円（税抜）・${qty}点`;
+}
+window.gtAddUpdateSum = gtAddUpdateSum;
 
 function gtAddCheckNo() {
   const no = (document.getElementById('gt-add-no')?.value || '').trim();
@@ -6675,6 +6756,7 @@ async function saveGuaranteeAdd() {
   if (!no) { toast('ギャランティ番号を入れてください', 'error'); return; }
   if (_gtAllNos().has(no) && !confirm(`ギャランティ番号 ${no} はもう使われています。それでも付けますか？`)) return;
 
+  let doneMsg = `ギャランティ番号 ${no} を付けました 🎫`;
   if (gtAddPick.kind === 'sale') {
     const h = history.find(x => x._id === gtAddPick.id);
     if (!h) { toast('販売の記録が見つかりません', 'error'); return; }
@@ -6688,30 +6770,66 @@ async function saveGuaranteeAdd() {
   } else {
     const o = customerOrders.find(x => x.id === gtAddPick.id);
     if (!o) { toast('お客様オーダーが見つかりません', 'error'); return; }
-    const sizes = Object.entries(o.sizes || {}).filter(([, v]) => (parseFloat(v) || 0) > 0).map(([k]) => k);
+    const sizeEntries = _gtSizes(o);
     const p = products.find(x => x.id === o.productId);
-    const entry = {
-      date: _gtToday(),
-      product: o.productName || p?.name || '',
-      code: o.code || p?.code || '',
-      material: o.material || p?.material || '',
-      size: sizes.join('・'),
-      price: p?.price || 0,
-      customerName: o.customerName || '',
-      saleLocation: o.orderLocation || '',
-      guaranteeNo: no, certificateNo: cert,
-      isOrder: true,
-      customerOrderId: o.id,
-      internalMemo: `お客様オーダー（オーダー日 ${o.orderDate || '—'}）から発行`,
-    };
-    if (dbReady) guaranteeRecords.unshift(entry);
-    await saveGuaranteeRecord(entry);
+    const recordSale = !!document.getElementById('gt-add-record-sale')?.checked;
+    if (recordSale) {
+      // オーダー販売の売上として記録する（在庫・オーダー中・要発注リストはさわらない）
+      const c = gtAddSaleCalc();
+      if (c.unit <= 0) { toast('お客様の価格を入れてください', 'error'); return; }
+      if (!sizeEntries.length) { toast('お客様オーダーに号数がありません', 'error'); return; }
+      const saleDate = document.getElementById('gt-add-sale-date')?.value || _gtToday();
+      const loc = document.getElementById('gt-add-sale-loc')?.value || 'main';
+      const listUnit = p?.price || 0;
+      const costUnit = p?.cost || 0;
+      const discount = listUnit > 0 && c.unit < listUnit;
+      let soldType = c.ch === 'DRESSLAVE' ? 'オーダーDRESSLAVE販売' : c.ch === '百貨店' ? 'オーダー百貨店販売' : c.ch === 'その他' ? 'オーダーその他販売' : 'オーダー販売';
+      if (discount) soldType += '（値引）';
+      if (!confirm(`売上に記録します。\n${o.productName} ${o.code} ${sizeEntries.map(([k, v]) => k + '号×' + v).join('、')}\n${saleDate}・${c.ch}・お客様の価格 ${c.unit.toLocaleString()}円/点（税抜）\nよろしいですか？`)) return;
+      for (const [size, v] of sizeEntries) {
+        const qty = parseFloat(v) || 1;
+        const price = c.actualUnit * qty, customerPrice = c.unit * qty, listPrice = listUnit * qty, cost = costUnit * qty;
+        const entry = {
+          type: 'sale', date: saleDate, product: o.productName || p?.name || '', code: o.code || p?.code || '',
+          material: o.material || p?.material || '', size: String(size), qty,
+          location: LOCATIONS[loc], salesType: soldType,
+          price, customerPrice, listPrice, cost,
+          priceWithTax: Math.round(price * 1.1), customerPriceWithTax: Math.round(customerPrice * 1.1),
+          profit: price - cost, costRate: price ? Math.round(cost / price * 100) : 0,
+          listProfit: listPrice - cost, listCostRate: listPrice ? Math.round(cost / listPrice * 100) : 0,
+          customerName: o.customerName || '', saleLocation: o.orderLocation || '',
+          guaranteeNo: no, certificateNo: cert,
+          internalMemo: `ギャランティのページから記録（お客様オーダー ${o.orderDate || '—'}）`,
+          customerOrderId: o.id,
+        };
+        history.unshift(entry);
+        await saveHistoryEntry(entry);
+      }
+      doneMsg = `売上に記録して、ギャランティ番号 ${no} を付けました 🎫`;
+    } else {
+      const entry = {
+        date: _gtToday(),
+        product: o.productName || p?.name || '',
+        code: o.code || p?.code || '',
+        material: o.material || p?.material || '',
+        size: sizeEntries.map(([k]) => k).join('・'),
+        price: p?.price || 0,
+        customerName: o.customerName || '',
+        saleLocation: o.orderLocation || '',
+        guaranteeNo: no, certificateNo: cert,
+        isOrder: true,
+        customerOrderId: o.id,
+        internalMemo: `お客様オーダー（オーダー日 ${o.orderDate || '—'}）から発行`,
+      };
+      if (dbReady) guaranteeRecords.unshift(entry);
+      await saveGuaranteeRecord(entry);
+    }
   }
   await recordLastGuaranteeNo(no);
   document.getElementById('gt-add-dialog')?.remove();
   renderGuaranteeList();
   if (typeof renderSales === 'function') renderSales();
-  toast(`ギャランティ番号 ${no} を付けました 🎫`, 'success');
+  toast(doneMsg, 'success');
 }
 window.saveGuaranteeAdd = saveGuaranteeAdd;
 
