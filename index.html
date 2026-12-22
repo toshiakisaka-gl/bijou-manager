@@ -1899,7 +1899,7 @@ tr:hover td{background:var(--cream);}
 <script type="module">
 // ===== バージョン情報 =====
 // 新しく書き出す(出力する)たびに、日付を YYYY.MM.DD 形式で更新してください
-const APP_VERSION = 'v2026.12.21-87';
+const APP_VERSION = 'v2026.12.22-88';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, doc, getDocs, setDoc, deleteDoc, onSnapshot, writeBatch, getDoc }
@@ -6780,6 +6780,7 @@ async function saveGuaranteeAdd() {
       const c = gtAddSaleCalc();
       if (c.unit <= 0) { toast('お客様の価格を入れてください', 'error'); return; }
       if (!sizeEntries.length) { toast('お客様オーダーに号数がありません', 'error'); return; }
+      if (!confirmStoreChannel(c.ch, o.orderLocation)) return;
       const saleDate = document.getElementById('gt-add-sale-date')?.value || _gtToday();
       const loc = document.getElementById('gt-add-sale-loc')?.value || 'main';
       const listUnit = p?.price || 0;
@@ -7029,6 +7030,17 @@ async function importGuaranteeExcel(file) {
 }
 window.importGuaranteeExcel = importGuaranteeExcel;
 
+// 販売場所が自分のお店（京都店舗）か、空のときだけ true。百貨店・催事の会場なら false（v2026.12.22-88）
+function isOwnStorePlace(place) {
+  const v = String(place || '').trim();
+  return v === '' || v === LOCATIONS.kyoto;
+}
+// 「店頭」で記録しようとしているのに販売場所が百貨店・催事の会場のとき、保存の前に確かめる
+function confirmStoreChannel(channel, place) {
+  if (channel !== '店頭' || isOwnStorePlace(place)) return true;
+  return confirm(`⚠️ 販売場所が「${String(place).trim()}」なのに、「店頭」になっています。\n百貨店ではありませんか？（店頭のままだと掛け率がかかりません）\n\nこのまま店頭で記録する → OK\n戻って選び直す → キャンセル`);
+}
+
 function getSalesData() {
   // historyからsaleタイプを全て取得（店舗モードではDRESSLAVE分のみ）
   // 「過去データインポート」は売上・利益集計の対象外（ギャランティ専用の保管場所に移行済みのはずだが、念のためここでも除外する）
@@ -7058,7 +7070,8 @@ function renderSales() {
   if (to) sales = sales.filter(s => s.date <= to);
   if (loc) sales = sales.filter(s => s.location === loc);
   // 「店頭（オーダーも含む）」：店頭販売と、お店で受けたオーダー販売（区分が「オーダー販売」で始まるもの）をいっしょに出す（v2026.12.21-86）
-  if (type === '__store_all') sales = sales.filter(s => { const t = s.salesType || ''; return t.startsWith('店頭販売') || t.startsWith('オーダー販売'); });
+  // 区分が店頭でも、販売場所が百貨店・催事の会場のものは出さない（v2026.12.22-88）
+  if (type === '__store_all') sales = sales.filter(s => { const t = s.salesType || ''; return (t.startsWith('店頭販売') || t.startsWith('オーダー販売')) && isOwnStorePlace(s.saleLocation); });
   else if (type) sales = sales.filter(s => (s.salesType||'').includes(type));
 
   // 「今の原価で計算する」：表示だけ、今の商品の原価に置き換える（売上の記録・Excel出力は変えない）
@@ -9989,6 +10002,8 @@ async function confirmSoldModal() {
   const soldCertificateNo = document.getElementById('sold-certificate-no')?.value.trim() || '';
   const reorderExtra = { customerName: soldCustomerName, customerLocation: soldCustomerLocation, dueDate: soldDueDate, memo: soldInternalMemo };
   const soldDate = document.getElementById('sold-date').value || new Date().toISOString().slice(0,10);
+
+  if (!confirmStoreChannel(saleChannel, soldCustomerLocation)) return;
 
   const isOrderSale = saleStockType === 'オーダー販売';
   const isDeptSale = saleChannel === '百貨店';
